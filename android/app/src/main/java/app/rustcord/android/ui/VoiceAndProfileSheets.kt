@@ -3,7 +3,12 @@ package app.rustcord.android.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -11,11 +16,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
@@ -32,7 +39,8 @@ fun VoiceConnectedBanner(
     onOpenVoiceRoom: () -> Unit,
     onToggleMute: () -> Unit,
     onToggleDeaf: () -> Unit,
-    onDisconnect: () -> Unit
+    onDisconnect: () -> Unit,
+    onPttPressedChange: ((Boolean) -> Unit)? = null
 ) {
     val ch = state.activeVoiceChannel ?: return
     val palette = LocalRustCordPalette.current
@@ -43,8 +51,11 @@ fun VoiceConnectedBanner(
         VoiceStatus.ERROR -> palette.dnd
         VoiceStatus.DISCONNECTED -> palette.offline
     }
+    val pingSuffix = if (state.voiceStatus == VoiceStatus.CONNECTED && state.voicePingMs >= 0) {
+        " • ${state.voicePingMs} ms"
+    } else ""
     val statusLabel = when (state.voiceStatus) {
-        VoiceStatus.CONNECTED -> if (state.voiceDaveE2ee) "Voice Connected (DAVE E2EE)" else "Voice Connected"
+        VoiceStatus.CONNECTED -> (if (state.voiceDaveE2ee) "Voice Connected (DAVE)" else "Voice Connected") + pingSuffix
         VoiceStatus.SECURING -> "Securing Voice (DAVE E2EE)…"
         VoiceStatus.CONNECTING -> "Connecting to Voice…"
         VoiceStatus.ERROR -> "Voice Error"
@@ -57,53 +68,137 @@ fun VoiceConnectedBanner(
             .fillMaxWidth()
             .clickable(onClick = onOpenVoiceRoom)
     ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Icon(
+                    Icons.Rounded.GraphicEq,
+                    contentDescription = null,
+                    tint = statusColor,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = statusLabel,
+                        color = statusColor,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${ch.displayName}${state.activeVoiceGuildName?.let { " / $it" }.orEmpty()}",
+                        color = palette.textSecondary,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(onClick = onToggleMute, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        imageVector = if (state.voiceSelfMute) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                        contentDescription = "Mute",
+                        tint = if (state.voiceSelfMute) palette.dnd else palette.textPrimary
+                    )
+                }
+                IconButton(onClick = onToggleDeaf, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        imageVector = if (state.voiceSelfDeaf) Icons.Rounded.HeadsetOff else Icons.Rounded.Headset,
+                        contentDescription = "Deafen",
+                        tint = if (state.voiceSelfDeaf) palette.dnd else palette.textPrimary
+                    )
+                }
+                IconButton(onClick = onDisconnect, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        Icons.Rounded.CallEnd,
+                        contentDescription = "Disconnect",
+                        tint = palette.dnd
+                    )
+                }
+            }
+
+            if (state.voicePushToTalk && onPttPressedChange != null && state.voiceStatus == VoiceStatus.CONNECTED) {
+                val pttBg = if (state.voicePttPressed) palette.online else palette.blurple
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, bottom = 8.dp)
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(pttBg)
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false)
+                                onPttPressedChange(true)
+                                try {
+                                    waitForUpOrCancellation()
+                                } finally {
+                                    onPttPressedChange(false)
+                                }
+                            }
+                        }
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            if (state.voicePttPressed) Icons.Rounded.Mic else Icons.Rounded.TouchApp,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (state.voicePttPressed) "TRANSMITTING…" else "HOLD TO TALK",
+                            color = Color.White,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AudioRouteChip(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalRustCordPalette.current
+    Surface(
+        color = if (selected) palette.blurple else palette.chatBg,
+        shape = RoundedCornerShape(10.dp),
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+    ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+            horizontalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
         ) {
             Icon(
-                Icons.Rounded.GraphicEq,
-                contentDescription = null,
-                tint = statusColor,
-                modifier = Modifier.size(20.dp)
+                icon,
+                contentDescription = label,
+                tint = if (selected) Color.White else palette.textSecondary,
+                modifier = Modifier.size(16.dp)
             )
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = statusLabel,
-                    color = statusColor,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "${ch.displayName}${state.activeVoiceGuildName?.let { " / $it" }.orEmpty()}",
-                    color = palette.textSecondary,
-                    fontSize = 11.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            IconButton(onClick = onToggleMute, modifier = Modifier.size(34.dp)) {
-                Icon(
-                    imageVector = if (state.voiceSelfMute) Icons.Rounded.MicOff else Icons.Rounded.Mic,
-                    contentDescription = "Mute",
-                    tint = if (state.voiceSelfMute) palette.dnd else palette.textPrimary
-                )
-            }
-            IconButton(onClick = onToggleDeaf, modifier = Modifier.size(34.dp)) {
-                Icon(
-                    imageVector = if (state.voiceSelfDeaf) Icons.Rounded.HeadsetOff else Icons.Rounded.Headset,
-                    contentDescription = "Deafen",
-                    tint = if (state.voiceSelfDeaf) palette.dnd else palette.textPrimary
-                )
-            }
-            IconButton(onClick = onDisconnect, modifier = Modifier.size(34.dp)) {
-                Icon(
-                    Icons.Rounded.CallEnd,
-                    contentDescription = "Disconnect",
-                    tint = palette.dnd
-                )
-            }
+            Spacer(Modifier.width(5.dp))
+            Text(
+                text = label,
+                color = if (selected) Color.White else palette.textSecondary,
+                fontSize = 11.5.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -115,11 +210,17 @@ fun VoiceRoomSheet(
     onDismiss: () -> Unit,
     onToggleMute: () -> Unit,
     onToggleDeaf: () -> Unit,
-    onDisconnect: () -> Unit
+    onDisconnect: () -> Unit,
+    onSelectOutputRoute: (AudioOutputRoute) -> Unit = {},
+    onTogglePushToTalk: (Boolean) -> Unit = {},
+    onPttPressedChange: (Boolean) -> Unit = {},
+    onSetUserVolume: (String, Float) -> Unit = { _, _ -> },
+    onToggleUserLocalMute: (String) -> Unit = {}
 ) {
     val ch = state.activeVoiceChannel ?: return
     val palette = LocalRustCordPalette.current
     val participants = state.voiceParticipants[ch.id].orEmpty()
+    var expandedUserId by remember { mutableStateOf<String?>(null) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -157,9 +258,116 @@ fun VoiceRoomSheet(
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
-            HorizontalDivider(color = palette.divider)
+            // Live connection quality & packet stats overlay
+            if (state.voiceStatus == VoiceStatus.CONNECTED) {
+                Spacer(Modifier.height(10.dp))
+                val pingColor = when {
+                    state.voicePingMs < 0 -> palette.textMuted
+                    state.voicePingMs < 100 -> palette.online
+                    state.voicePingMs < 220 -> palette.idle
+                    else -> palette.dnd
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.chatBg)
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.SignalCellularAlt,
+                        contentDescription = "Voice Ping",
+                        tint = pingColor,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (state.voicePingMs >= 0) "${state.voicePingMs} ms" else "Measuring…",
+                        color = pingColor,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        text = "${state.voiceBitrateKbps} kbps • TX ${state.voiceTxPackets} / RX ${state.voiceRxPackets}",
+                        color = palette.textMuted,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            // Audio output route switcher (Speaker / Earpiece / Bluetooth)
             Spacer(Modifier.height(12.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                AudioRouteChip(
+                    label = "Speaker",
+                    icon = Icons.Rounded.VolumeUp,
+                    selected = state.voiceOutputRoute == AudioOutputRoute.SPEAKER,
+                    onClick = { onSelectOutputRoute(AudioOutputRoute.SPEAKER) },
+                    modifier = Modifier.weight(1f)
+                )
+                AudioRouteChip(
+                    label = "Earpiece",
+                    icon = Icons.Rounded.PhoneInTalk,
+                    selected = state.voiceOutputRoute == AudioOutputRoute.EARPIECE,
+                    onClick = { onSelectOutputRoute(AudioOutputRoute.EARPIECE) },
+                    modifier = Modifier.weight(1f)
+                )
+                AudioRouteChip(
+                    label = "Bluetooth",
+                    icon = Icons.Rounded.BluetoothAudio,
+                    selected = state.voiceOutputRoute == AudioOutputRoute.BLUETOOTH,
+                    onClick = { onSelectOutputRoute(AudioOutputRoute.BLUETOOTH) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            // Push-to-Talk mode toggle
+            Spacer(Modifier.height(8.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.chatBg)
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+            ) {
+                Icon(
+                    Icons.Rounded.TouchApp,
+                    contentDescription = null,
+                    tint = if (state.voicePushToTalk) palette.blurple else palette.textMuted,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Push-to-Talk",
+                        color = palette.textPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = if (state.voicePushToTalk) "Hold button below to transmit" else "Voice activity detection active",
+                        color = palette.textMuted,
+                        fontSize = 11.sp
+                    )
+                }
+                Switch(
+                    checked = state.voicePushToTalk,
+                    onCheckedChange = onTogglePushToTalk
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
+            HorizontalDivider(color = palette.divider)
+            Spacer(Modifier.height(10.dp))
 
             if (participants.isEmpty()) {
                 Text(
@@ -169,70 +377,198 @@ fun VoiceRoomSheet(
                 )
             } else {
                 LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.heightIn(max = 280.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.heightIn(max = 220.dp)
                 ) {
                     items(participants, key = { it.userId }) { p ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
+                        val isSelf = p.userId == state.currentUser?.id
+                        val isLocalMuted = p.userId in state.voiceLocallyMutedUsers
+                        val userGain = state.voiceUserVolumes[p.userId] ?: 1.0f
+                        val isExpanded = expandedUserId == p.userId && !isSelf
+
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(palette.chatBg)
+                                .then(
+                                    if (!isSelf) {
+                                        Modifier.clickable {
+                                            expandedUserId = if (expandedUserId == p.userId) null else p.userId
+                                        }
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                                 .padding(horizontal = 12.dp, vertical = 10.dp)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .then(
-                                        if (p.speaking) Modifier.border(2.dp, palette.online, CircleShape)
-                                        else Modifier
-                                    )
-                                    .background(palette.blurple),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (p.avatarUrl != null) {
-                                    AsyncImage(
-                                        model = p.avatarUrl,
-                                        contentDescription = p.displayName,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                } else {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .then(
+                                            if (p.speaking) Modifier.border(2.dp, palette.online, CircleShape)
+                                            else Modifier
+                                        )
+                                        .background(palette.blurple),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (p.avatarUrl != null) {
+                                        AsyncImage(
+                                            model = p.avatarUrl,
+                                            contentDescription = p.displayName,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Text(
+                                            p.displayName.firstOrNull()?.uppercase() ?: "?",
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        p.displayName.firstOrNull()?.uppercase() ?: "?",
-                                        color = Color.White,
-                                        fontWeight = FontWeight.Bold
+                                        text = if (isSelf) "${p.displayName} (You)" else p.displayName,
+                                        color = palette.textPrimary,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (!isSelf && (isLocalMuted || (userGain * 100).toInt() != 100)) {
+                                        Text(
+                                            text = if (isLocalMuted) "Muted locally" else "Volume ${(userGain * 100).toInt()}%",
+                                            color = if (isLocalMuted) palette.dnd else palette.textMuted,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+                                if (isLocalMuted) {
+                                    Icon(
+                                        Icons.Rounded.VolumeOff,
+                                        contentDescription = "Locally muted",
+                                        tint = palette.dnd,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                }
+                                if (p.selfMute) {
+                                    Icon(
+                                        Icons.Rounded.MicOff,
+                                        contentDescription = "Muted",
+                                        tint = palette.dnd,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                if (p.selfDeaf) {
+                                    Spacer(Modifier.width(6.dp))
+                                    Icon(
+                                        Icons.Rounded.HeadsetOff,
+                                        contentDescription = "Deafened",
+                                        tint = palette.dnd,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                if (!isSelf) {
+                                    Spacer(Modifier.width(4.dp))
+                                    Icon(
+                                        if (isExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.Tune,
+                                        contentDescription = "User volume",
+                                        tint = palette.textMuted,
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
                             }
-                            Spacer(Modifier.width(12.dp))
-                            Text(
-                                text = p.displayName,
-                                color = palette.textPrimary,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (p.selfMute) {
-                                Icon(Icons.Rounded.MicOff, contentDescription = "Muted", tint = palette.dnd, modifier = Modifier.size(18.dp))
-                            }
-                            if (p.selfDeaf) {
-                                Spacer(Modifier.width(6.dp))
-                                Icon(Icons.Rounded.HeadsetOff, contentDescription = "Deafened", tint = palette.dnd, modifier = Modifier.size(18.dp))
+
+                            if (isExpanded) {
+                                Spacer(Modifier.height(8.dp))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    IconButton(
+                                        onClick = { onToggleUserLocalMute(p.userId) },
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Icon(
+                                            if (isLocalMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                                            contentDescription = if (isLocalMuted) "Unmute user" else "Local mute user",
+                                            tint = if (isLocalMuted) palette.dnd else palette.textPrimary
+                                        )
+                                    }
+                                    Slider(
+                                        value = userGain,
+                                        onValueChange = { onSetUserVolume(p.userId, it) },
+                                        valueRange = 0f..2f,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "${(userGain * 100).toInt()}%",
+                                        color = palette.textSecondary,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.width(38.dp)
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
 
-            Spacer(Modifier.height(20.dp))
+            // Tactile Hold-to-Talk button when Push-to-Talk is enabled
+            if (state.voicePushToTalk) {
+                Spacer(Modifier.height(14.dp))
+                val pttBg = if (state.voicePttPressed) palette.online else palette.blurple
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(pttBg)
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false)
+                                onPttPressedChange(true)
+                                try {
+                                    waitForUpOrCancellation()
+                                } finally {
+                                    onPttPressedChange(false)
+                                }
+                            }
+                        }
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            if (state.voicePttPressed) Icons.Rounded.Mic else Icons.Rounded.TouchApp,
+                            contentDescription = null,
+                            tint = Color.White
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (state.voicePttPressed) "TRANSMITTING…" else "HOLD TO TALK",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
 
             // Big circular Discord-style voice controls
             Row(
                 horizontalArrangement = Arrangement.SpaceEvenly,
-                modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 24.dp)
             ) {
                 FilledIconButton(
                     onClick = onToggleMute,
@@ -242,7 +578,10 @@ fun VoiceRoomSheet(
                     ),
                     modifier = Modifier.size(56.dp)
                 ) {
-                    Icon(if (state.voiceSelfMute) Icons.Rounded.MicOff else Icons.Rounded.Mic, contentDescription = "Toggle mute")
+                    Icon(
+                        if (state.voiceSelfMute) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                        contentDescription = "Toggle mute"
+                    )
                 }
 
                 FilledIconButton(
@@ -253,7 +592,10 @@ fun VoiceRoomSheet(
                     ),
                     modifier = Modifier.size(56.dp)
                 ) {
-                    Icon(if (state.voiceSelfDeaf) Icons.Rounded.HeadsetOff else Icons.Rounded.Headset, contentDescription = "Toggle deafen")
+                    Icon(
+                        if (state.voiceSelfDeaf) Icons.Rounded.HeadsetOff else Icons.Rounded.Headset,
+                        contentDescription = "Toggle deafen"
+                    )
                 }
 
                 FilledIconButton(
@@ -271,35 +613,85 @@ fun VoiceRoomSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun UserProfileSheet(
     user: DiscordUser,
     isSelf: Boolean,
     onDismiss: () -> Unit,
     onMessageUser: (DiscordUser) -> Unit,
-    onMentionUser: (DiscordUser) -> Unit = {}
+    onMentionUser: (DiscordUser) -> Unit = {},
+    profile: DiscordUserProfile? = null,
+    isLoadingProfile: Boolean = false,
+    guildRoles: List<DiscordRole> = emptyList(),
+    streamerMode: Boolean = false
 ) {
     val palette = LocalRustCordPalette.current
     val clipboard = LocalClipboardManager.current
+    val bannerColor = profile?.accentColor?.takeIf { it != 0 }?.let { Color(0xFF000000L or it.toLong()) }
+        ?: palette.blurple
+    val displayTitle = profile?.guildNick?.takeIf { it.isNotBlank() } ?: user.displayName
+    val matchedRoles = remember(guildRoles, profile) {
+        val roleIds = profile?.guildRoleIds.orEmpty().toSet()
+        if (roleIds.isEmpty()) emptyList()
+        else guildRoles.filter { it.id in roleIds }
+    }
+    val allBadges = remember(profile) {
+        buildList {
+            profile?.badges?.let { addAll(it) }
+            if (!profile?.premiumSince.isNullOrBlank() && "Nitro" !in this) {
+                add("Nitro")
+            }
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = palette.sidebarBg
     ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(bottom = 28.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 580.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = 28.dp)
+        ) {
+            // Banner (real Discord banner image or accent color)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(64.dp)
-                    .background(palette.blurple)
-            )
+                    .height(104.dp)
+                    .background(bannerColor)
+            ) {
+                val bUrl = profile?.bannerUrl
+                if (bUrl != null) {
+                    AsyncImage(
+                        model = bUrl,
+                        contentDescription = "Profile banner",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                if (isLoadingProfile) {
+                    LinearProgressIndicator(
+                        color = Color.White,
+                        trackColor = Color.Transparent,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.dp)
+                            .align(Alignment.BottomCenter)
+                    )
+                }
+            }
+
             Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Surface(
                         shape = CircleShape,
                         color = palette.blurple,
-                        modifier = Modifier.size(58.dp)
+                        modifier = Modifier
+                            .size(64.dp)
+                            .border(3.dp, palette.sidebarBg, CircleShape)
                     ) {
                         if (user.avatarUrl != null) {
                             AsyncImage(
@@ -313,7 +705,7 @@ fun UserProfileSheet(
                                 Text(
                                     user.displayName.firstOrNull()?.uppercase() ?: "?",
                                     color = Color.White,
-                                    fontSize = 22.sp,
+                                    fontSize = 24.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
@@ -323,23 +715,158 @@ fun UserProfileSheet(
                     Column(modifier = Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                text = user.displayName,
+                                text = displayTitle,
                                 color = palette.textPrimary,
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold
+                                fontSize = 19.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             if (user.bot) {
                                 Spacer(Modifier.width(6.dp))
                                 Surface(shape = RoundedCornerShape(4.dp), color = palette.blurple) {
-                                    Text("APP", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                                    Text(
+                                        "APP",
+                                        color = Color.White,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
                                 }
                             }
                         }
-                        Text(
-                            text = "@${user.username}",
-                            color = palette.textMuted,
-                            fontSize = 13.sp
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = if (streamerMode) "@••••••" else "@${user.username}",
+                                color = palette.textMuted,
+                                fontSize = 13.sp
+                            )
+                            profile?.pronouns?.takeIf { it.isNotBlank() }?.let { pr ->
+                                Text(
+                                    text = " • $pr",
+                                    color = palette.textSecondary,
+                                    fontSize = 12.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Badges
+                if (allBadges.isNotEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        allBadges.forEach { badge ->
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = palette.chatBg
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Verified,
+                                        contentDescription = null,
+                                        tint = palette.blurple,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = badge,
+                                        color = palette.textSecondary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Bio / About Me
+                profile?.bio?.takeIf { it.isNotBlank() }?.let { bioText ->
+                    Spacer(Modifier.height(14.dp))
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = palette.chatBg,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text(
+                                text = "ABOUT ME",
+                                color = palette.textMuted,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = bioText,
+                                color = palette.textPrimary,
+                                fontSize = 13.5.sp,
+                                lineHeight = 19.sp
+                            )
+                        }
+                    }
+                }
+
+                // Server Roles
+                if (matchedRoles.isNotEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = palette.chatBg,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text(
+                                text = "ROLES (${matchedRoles.size})",
+                                color = palette.textMuted,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                matchedRoles.forEach { role ->
+                                    val dotColor = if (role.color != 0) {
+                                        Color(0xFF000000L or role.color.toLong())
+                                    } else {
+                                        palette.textMuted
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = palette.sidebarBg
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(dotColor)
+                                            )
+                                            Spacer(Modifier.width(5.dp))
+                                            Text(
+                                                text = role.name,
+                                                color = palette.textPrimary,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -369,17 +896,19 @@ fun UserProfileSheet(
                         Spacer(Modifier.width(6.dp))
                         Text("Mention", color = palette.textPrimary)
                     }
-                    OutlinedButton(
-                        onClick = {
-                            clipboard.setText(AnnotatedString(user.id))
-                            onDismiss()
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("ID", color = palette.textPrimary)
+                    if (!streamerMode) {
+                        OutlinedButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(user.id))
+                                onDismiss()
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("ID", color = palette.textPrimary)
+                        }
                     }
                 }
             }

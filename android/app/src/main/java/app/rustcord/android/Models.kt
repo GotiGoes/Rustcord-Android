@@ -183,7 +183,9 @@ data class DiscordMessage(
     val referencedMessage: ReferencedMessage?,
     val stickers: List<DiscordSticker> = emptyList(),
     val poll: DiscordPoll? = null,
-    val forwardedSnapshot: ForwardedSnapshot? = null
+    val forwardedSnapshot: ForwardedSnapshot? = null,
+    val memberRoleIds: List<String> = emptyList(),
+    val memberNick: String? = null
 )
 
 data class VoiceParticipant(
@@ -380,6 +382,12 @@ object DiscordParsers {
             )
         }
 
+        val memberObj = o.optJSONObject("member")
+        val memberRoles = memberObj?.optJSONArray("roles")?.let { arr ->
+            (0 until arr.length()).mapNotNull { idx -> arr.optString(idx).takeIf { it.isNotBlank() } }
+        }.orEmpty()
+        val memberNick = memberObj?.optStr("nick")
+
         return DiscordMessage(
             id = o.optString("id"),
             channelId = o.optString("channel_id"),
@@ -394,7 +402,9 @@ object DiscordParsers {
             referencedMessage = ref,
             stickers = stickers,
             poll = poll,
-            forwardedSnapshot = forwarded
+            forwardedSnapshot = forwarded,
+            memberRoleIds = memberRoles,
+            memberNick = memberNick
         )
     }
 
@@ -412,6 +422,89 @@ object DiscordParsers {
                 user = parseUser(userObj)
             )
         }
+
+    fun parseRoles(arr: JSONArray): List<DiscordRole> =
+        (0 until arr.length()).mapNotNull { idx ->
+            val o = arr.optJSONObject(idx) ?: return@mapNotNull null
+            val id = o.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            DiscordRole(
+                id = id,
+                name = o.optString("name", "Role"),
+                color = o.optInt("color", 0),
+                position = o.optInt("position", 0)
+            )
+        }.sortedByDescending { it.position }
+
+    fun parseUserProfile(o: JSONObject): DiscordUserProfile {
+        val userObj = o.optJSONObject("user") ?: o
+        val user = parseUser(userObj)
+        val profileObj = o.optJSONObject("user_profile")
+        val guildMemberObj = o.optJSONObject("guild_member")
+        val guildProfileObj = o.optJSONObject("guild_member_profile")
+
+        val bannerHash = guildProfileObj?.optStr("banner")
+            ?: profileObj?.optStr("banner")
+            ?: userObj.optStr("banner")
+
+        val accent = when {
+            guildProfileObj != null && guildProfileObj.has("accent_color") && !guildProfileObj.isNull("accent_color") ->
+                guildProfileObj.optInt("accent_color")
+            profileObj != null && profileObj.has("accent_color") && !profileObj.isNull("accent_color") ->
+                profileObj.optInt("accent_color")
+            userObj.has("accent_color") && !userObj.isNull("accent_color") ->
+                userObj.optInt("accent_color")
+            else -> null
+        }
+
+        val bio = guildProfileObj?.optStr("bio")?.takeIf { it.isNotBlank() }
+            ?: profileObj?.optStr("bio")?.takeIf { it.isNotBlank() }
+            ?: userObj.optStr("bio")?.takeIf { it.isNotBlank() }
+
+        val pronouns = guildProfileObj?.optStr("pronouns")?.takeIf { it.isNotBlank() }
+            ?: profileObj?.optStr("pronouns")?.takeIf { it.isNotBlank() }
+
+        val flags = userObj.optLong("public_flags", 0L)
+        val badges = buildList {
+            if ((flags and (1L shl 0)) != 0L) add("Discord Staff")
+            if ((flags and (1L shl 1)) != 0L) add("Partner")
+            if ((flags and (1L shl 2)) != 0L) add("HypeSquad Events")
+            if ((flags and (1L shl 3)) != 0L) add("Bug Hunter")
+            if ((flags and (1L shl 6)) != 0L) add("HypeSquad Bravery")
+            if ((flags and (1L shl 7)) != 0L) add("HypeSquad Brilliance")
+            if ((flags and (1L shl 8)) != 0L) add("HypeSquad Balance")
+            if ((flags and (1L shl 9)) != 0L) add("Early Supporter")
+            if ((flags and (1L shl 14)) != 0L) add("Bug Hunter Gold")
+            if ((flags and (1L shl 16)) != 0L) add("Verified Bot")
+            if ((flags and (1L shl 17)) != 0L) add("Verified Developer")
+            if ((flags and (1L shl 22)) != 0L) add("Active Developer")
+            val badgeArr = o.optJSONArray("badges")
+            if (badgeArr != null) {
+                for (i in 0 until badgeArr.length()) {
+                    val desc = badgeArr.optJSONObject(i)?.optString("description")?.takeIf { it.isNotBlank() }
+                    if (desc != null && desc !in this) add(desc)
+                }
+            }
+        }
+
+        val guildNick = guildMemberObj?.optStr("nick")
+        val guildRoleIds = guildMemberObj?.optJSONArray("roles")?.let { arr ->
+            (0 until arr.length()).mapNotNull { i -> arr.optString(i).takeIf { it.isNotBlank() } }
+        }.orEmpty()
+        val premiumSince = o.optStr("premium_since")
+
+        return DiscordUserProfile(
+            user = user,
+            bannerHash = bannerHash,
+            accentColor = accent,
+            bio = bio,
+            pronouns = pronouns,
+            publicFlags = flags,
+            badges = badges,
+            guildNick = guildNick,
+            guildRoleIds = guildRoleIds,
+            premiumSince = premiumSince
+        )
+    }
 }
 
 data class BookmarkedMessage(
@@ -464,3 +557,29 @@ data class SavedAccount(
     val avatarUrl: String?,
     val token: String
 )
+
+data class DiscordRole(
+    val id: String,
+    val name: String,
+    val color: Int,
+    val position: Int
+)
+
+data class DiscordUserProfile(
+    val user: DiscordUser,
+    val bannerHash: String? = null,
+    val accentColor: Int? = null,
+    val bio: String? = null,
+    val pronouns: String? = null,
+    val publicFlags: Long = 0L,
+    val badges: List<String> = emptyList(),
+    val guildNick: String? = null,
+    val guildRoleIds: List<String> = emptyList(),
+    val premiumSince: String? = null
+) {
+    val bannerUrl: String?
+        get() = bannerHash?.takeIf { it.isNotBlank() }?.let {
+            val ext = if (it.startsWith("a_")) "gif" else "png"
+            "https://cdn.discordapp.com/banners/${user.id}/$it.$ext?size=600"
+        }
+}

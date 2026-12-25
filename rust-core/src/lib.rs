@@ -728,3 +728,40 @@ pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeForwardMes
     };
     to_jstring(&env, &res)
 }
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeGetUserProfile(
+    mut env: JNIEnv,
+    _class: JClass,
+    user_id: JString,
+    guild_id: JString,
+) -> jstring {
+    let uid = get_string(&mut env, user_id);
+    let gid = get_string(&mut env, guild_id);
+    let gid_opt = if gid.is_empty() { None } else { Some(gid.as_str()) };
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.get_user_profile(&uid, gid_opt))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeGetGuildRoles(
+    mut env: JNIEnv,
+    _class: JClass,
+    guild_id: JString,
+) -> jstring {
+    let gid = get_string(&mut env, guild_id);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.get_guild_roles(&gid))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}

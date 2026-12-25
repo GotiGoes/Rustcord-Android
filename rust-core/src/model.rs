@@ -15,6 +15,12 @@ pub struct User {
     #[serde(default)]
     pub avatar: Option<String>,
     #[serde(default)]
+    pub banner: Option<String>,
+    #[serde(default)]
+    pub accent_color: Option<u32>,
+    #[serde(default)]
+    pub public_flags: u64,
+    #[serde(default)]
     pub bot: bool,
 }
 
@@ -181,6 +187,8 @@ pub struct Message {
     pub poll: Option<Value>,
     #[serde(default)]
     pub message_snapshots: Vec<Value>,
+    #[serde(default)]
+    pub member: Option<Value>,
 }
 
 /// Event pushed from the Rust Gateway loop to the Kotlin UI polling queue.

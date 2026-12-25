@@ -4,11 +4,13 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.os.Build
 import android.os.Process
 import androidx.core.content.ContextCompat
 import io.github.jaredmdobson.concentus.OpusApplication
@@ -16,8 +18,13 @@ import io.github.jaredmdobson.concentus.OpusDecoder
 import io.github.jaredmdobson.concentus.OpusEncoder
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
+
+enum class AudioOutputRoute {
+    SPEAKER, EARPIECE, BLUETOOTH
+}
 
 /**
  * Full-duplex 48 kHz Opus voice engine using Android AudioRecord/AudioTrack
@@ -39,11 +46,19 @@ class VoiceAudioEngine(private val context: Context) {
     @Volatile private var deafened: Boolean = false
     @Volatile private var vadThreshold: Double = VAD_RMS_THRESHOLD
     @Volatile private var bitrateBps: Int = 64_000
+    @Volatile private var outputRoute: AudioOutputRoute = AudioOutputRoute.SPEAKER
+    @Volatile private var pushToTalkEnabled: Boolean = false
+    @Volatile private var pttActive: Boolean = false
+
+    private val ssrcToUser = ConcurrentHashMap<Int, String>()
+    private val userVolumes = ConcurrentHashMap<String, Float>()
+    private val locallyMutedUsers = ConcurrentHashMap<String, Boolean>()
 
     private var captureThread: Thread? = null
     private var playbackThread: Thread? = null
     private var audioManager: AudioManager? = null
     private var previousAudioMode: Int = AudioManager.MODE_NORMAL
+    private var previousSpeakerphoneOn: Boolean = false
 
     fun setMuteDeaf(selfMute: Boolean, selfDeaf: Boolean) {
         muted = selfMute
@@ -55,6 +70,102 @@ class VoiceAudioEngine(private val context: Context) {
         bitrateBps = bitrateKbps.coerceIn(32, 96) * 1000
     }
 
+    fun setOutputRoute(route: AudioOutputRoute) {
+        outputRoute = route
+        if (running.get()) {
+            applyOutputRoute(route)
+        }
+    }
+
+    fun setPushToTalk(enabled: Boolean) {
+        pushToTalkEnabled = enabled
+        if (!enabled) {
+            pttActive = false
+        }
+    }
+
+    fun setPttActive(active: Boolean) {
+        pttActive = active
+    }
+
+    fun registerSsrcUser(ssrc: Int, userId: String) {
+        if (ssrc != 0 && userId.isNotBlank()) {
+            ssrcToUser[ssrc] = userId
+        }
+    }
+
+    fun setUserVolume(userId: String, gain: Float) {
+        if (userId.isNotBlank()) {
+            userVolumes[userId] = gain.coerceIn(0f, 2f)
+        }
+    }
+
+    fun setUserLocalMute(userId: String, localMute: Boolean) {
+        if (userId.isNotBlank()) {
+            if (localMute) {
+                locallyMutedUsers[userId] = true
+            } else {
+                locallyMutedUsers.remove(userId)
+            }
+        }
+    }
+
+    fun clearPerUserMixState() {
+        ssrcToUser.clear()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applyOutputRoute(route: AudioOutputRoute) {
+        val am = audioManager ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val devices = am.availableCommunicationDevices
+                val target = when (route) {
+                    AudioOutputRoute.BLUETOOTH -> devices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                            it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                    }
+                    AudioOutputRoute.SPEAKER -> devices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                    }
+                    AudioOutputRoute.EARPIECE -> devices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                            it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+                    } ?: devices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                    }
+                }
+                if (target != null) {
+                    am.setCommunicationDevice(target)
+                }
+            } else {
+                when (route) {
+                    AudioOutputRoute.BLUETOOTH -> {
+                        am.isSpeakerphoneOn = false
+                        am.startBluetoothSco()
+                        am.isBluetoothScoOn = true
+                    }
+                    AudioOutputRoute.SPEAKER -> {
+                        if (am.isBluetoothScoOn) {
+                            am.stopBluetoothSco()
+                            am.isBluetoothScoOn = false
+                        }
+                        am.isSpeakerphoneOn = true
+                    }
+                    AudioOutputRoute.EARPIECE -> {
+                        if (am.isBluetoothScoOn) {
+                            am.stopBluetoothSco()
+                            am.isBluetoothScoOn = false
+                        }
+                        am.isSpeakerphoneOn = false
+                    }
+                }
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
     @Synchronized
     fun start(selfMute: Boolean, selfDeaf: Boolean) {
         muted = selfMute
@@ -66,7 +177,9 @@ class VoiceAudioEngine(private val context: Context) {
             audioManager = am
             if (am != null) {
                 previousAudioMode = am.mode
+                previousSpeakerphoneOn = am.isSpeakerphoneOn
                 am.mode = AudioManager.MODE_IN_COMMUNICATION
+                applyOutputRoute(outputRoute)
             }
         }
 
@@ -80,15 +193,30 @@ class VoiceAudioEngine(private val context: Context) {
         }
     }
 
+    @Suppress("DEPRECATION")
     @Synchronized
     fun stop() {
         if (!running.getAndSet(false)) return
+        pttActive = false
         captureThread?.interrupt()
         playbackThread?.interrupt()
         captureThread = null
         playbackThread = null
+        ssrcToUser.clear()
         runCatching {
-            audioManager?.mode = previousAudioMode
+            val am = audioManager
+            if (am != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    am.clearCommunicationDevice()
+                } else {
+                    if (am.isBluetoothScoOn) {
+                        am.stopBluetoothSco()
+                        am.isBluetoothScoOn = false
+                    }
+                    am.isSpeakerphoneOn = previousSpeakerphoneOn
+                }
+                am.mode = previousAudioMode
+            }
         }
         audioManager = null
     }
@@ -138,23 +266,31 @@ class VoiceAudioEngine(private val context: Context) {
                     continue
                 }
 
-                var sumSq = 0.0
-                for (i in 0 until FRAME_SAMPLES_PER_CH) {
-                    val s = monoBuf[i].toDouble()
-                    sumSq += s * s
-                }
-                val rms = sqrt(sumSq / FRAME_SAMPLES_PER_CH)
                 val targetBitrate = bitrateBps
                 if (targetBitrate != appliedBitrate) {
                     runCatching { encoder.bitrate = targetBitrate }
                     appliedBitrate = targetBitrate
                 }
-                if (rms >= vadThreshold) {
-                    hangover = VAD_HANGOVER_FRAMES
-                } else if (hangover > 0) {
-                    hangover--
+
+                if (pushToTalkEnabled) {
+                    if (!pttActive) {
+                        hangover = 0
+                        continue
+                    }
                 } else {
-                    continue
+                    var sumSq = 0.0
+                    for (i in 0 until FRAME_SAMPLES_PER_CH) {
+                        val s = monoBuf[i].toDouble()
+                        sumSq += s * s
+                    }
+                    val rms = sqrt(sumSq / FRAME_SAMPLES_PER_CH)
+                    if (rms >= vadThreshold) {
+                        hangover = VAD_HANGOVER_FRAMES
+                    } else if (hangover > 0) {
+                        hangover--
+                    } else {
+                        continue
+                    }
                 }
 
                 // Upmix mono mic capture to 48 kHz stereo PCM expected by Discord Opus
@@ -249,6 +385,11 @@ class VoiceAudioEngine(private val context: Context) {
 
                     for ((ssrc, list) in framesBySsrc) {
                         if (step >= list.size) continue
+                        val uid = ssrcToUser[ssrc]
+                        if (uid != null && locallyMutedUsers[uid] == true) continue
+                        val gain = if (uid != null) (userVolumes[uid] ?: 1.0f) else 1.0f
+                        if (gain <= 0.001f) continue
+
                         val opus = list[step]
                         val decoder = decoders.getOrPut(ssrc) {
                             if (decoders.size >= MAX_DECODERS) {
@@ -261,8 +402,14 @@ class VoiceAudioEngine(private val context: Context) {
                         }.getOrDefault(0)
                         if (decodedPerCh > 0) {
                             val totalShorts = (decodedPerCh * CHANNELS).coerceAtMost(STEREO_FRAME_SHORTS)
-                            for (i in 0 until totalShorts) {
-                                mixBuf[i] += decodeBuf[i].toInt()
+                            if (gain == 1.0f) {
+                                for (i in 0 until totalShorts) {
+                                    mixBuf[i] += decodeBuf[i].toInt()
+                                }
+                            } else {
+                                for (i in 0 until totalShorts) {
+                                    mixBuf[i] += (decodeBuf[i] * gain).toInt()
+                                }
                             }
                             if (totalShorts > maxSamples) maxSamples = totalShorts
                             anyDecoded = true

@@ -217,6 +217,11 @@ pub fn spawn_voice_session(
         let mut trailing_silence_left: u8 = 0;
         let mut secured_at: Option<Instant> = None;
         let mut connected_announced = false;
+        let mut last_hb_sent: Option<Instant> = None;
+        let mut last_ping_ms: u64 = 0;
+        let mut tx_packets: u64 = 0;
+        let mut rx_packets: u64 = 0;
+        let mut last_stats_emit = Instant::now();
 
         let mut recv_buf = [0u8; MAX_PACKET];
         let mut had_error = false;
@@ -245,6 +250,7 @@ pub fn spawn_voice_session(
                         break;
                     }
                     waiting_for_ack = true;
+                    last_hb_sent = Some(Instant::now());
                 }
                 _ = keepalive_timer.tick(), if udp_socket.is_some() => {
                     if let Some(ref sock) = udp_socket {
@@ -253,6 +259,19 @@ pub fn spawn_voice_session(
                     }
                 }
                 _ = tick_timer.tick() => {
+                    if connected_announced && last_stats_emit.elapsed() >= Duration::from_secs(2) {
+                        last_stats_emit = Instant::now();
+                        push_event(
+                            &event_queue,
+                            "VOICE_STATS",
+                            json!({
+                                "ping_ms": last_ping_ms,
+                                "tx_packets": tx_packets,
+                                "rx_packets": rx_packets,
+                                "dave": dave.ready
+                            }),
+                        );
+                    }
                     // If alone in channel after grace window, enter sole-member waiting mode so UI shows Connected
                     if let Some(sec_time) = secured_at {
                         let sole_ready = (sec_time.elapsed() >= Duration::from_millis(700)
@@ -310,7 +329,7 @@ pub fn spawn_voice_session(
                                             rtp_seq = rtp_seq.wrapping_add(1);
                                             rtp_ts = rtp_ts.wrapping_add(960);
                                             if let Ok(pkt) = crypto.seal(&hdr, &enc_opus) {
-                                                let _ = sock.send(&pkt).await;
+                                                if sock.send(&pkt).await.is_ok() { tx_packets = tx_packets.wrapping_add(1); }
                                             }
                                         }
                                     }
@@ -340,6 +359,7 @@ pub fn spawn_voice_session(
                                         if let Some(&uid) = ssrc_to_user.get(&rtp.ssrc) {
                                             if dave.contains(uid) {
                                                 if let Some(opus) = dave.decrypt_audio(uid, &rtp.payload) {
+                                                    rx_packets = rx_packets.wrapping_add(1);
                                                     audio_hub.push_inbound(rtp.ssrc, opus);
                                                 }
                                             }
@@ -395,7 +415,9 @@ pub fn spawn_voice_session(
                                 rtp_seq = rtp_seq.wrapping_add(1);
                                 rtp_ts = rtp_ts.wrapping_add(960);
                                 if let Ok(pkt) = crypto.seal(&hdr, &enc_opus) {
-                                    let _ = sock.send(&pkt).await;
+                                    if sock.send(&pkt).await.is_ok() {
+                                        tx_packets = tx_packets.wrapping_add(1);
+                                    }
                                 }
                             }
                         }
@@ -525,6 +547,19 @@ pub fn spawn_voice_session(
                                 // Op 6: Heartbeat ACK
                                 6 => {
                                     waiting_for_ack = false;
+                                    if let Some(sent) = last_hb_sent.take() {
+                                        last_ping_ms = sent.elapsed().as_millis() as u64;
+                                        push_event(
+                                            &event_queue,
+                                            "VOICE_STATS",
+                                            json!({
+                                                "ping_ms": last_ping_ms,
+                                                "tx_packets": tx_packets,
+                                                "rx_packets": rx_packets,
+                                                "dave": dave.ready
+                                            }),
+                                        );
+                                    }
                                 }
                                 // Op 2: Ready -> UDP IP discovery & Select Protocol
                                 2 => {

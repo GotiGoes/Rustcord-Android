@@ -2,6 +2,7 @@ package app.rustcord.android.ui
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -21,7 +22,8 @@ data class RustCordPalette(
     val offline: Color = Color(0xFF80848E),
     val textPrimary: Color = Color(0xFFF2F3F5),
     val textSecondary: Color = Color(0xFFB5BAC1),
-    val textMuted: Color = Color(0xFF949BA4)
+    val textMuted: Color = Color(0xFF949BA4),
+    val isLight: Boolean = false
 )
 
 object RustCordColors {
@@ -70,6 +72,19 @@ object RustCordColors {
         divider = Color(0xFF31493E)
     )
 
+    val LightPalette = RustCordPalette(
+        railBg = Color(0xFFE3E5E8),
+        sidebarBg = Color(0xFFF2F3F5),
+        chatBg = Color(0xFFFFFFFF),
+        inputBg = Color(0xFFEBEDEF),
+        elevatedBg = Color(0xFFE9EBEE),
+        divider = Color(0xFFD4D7DC),
+        textPrimary = Color(0xFF060607),
+        textSecondary = Color(0xFF313338),
+        textMuted = Color(0xFF5C5E66),
+        isLight = true
+    )
+
     val AccentOptions: List<Triple<String, String, Color>> = listOf(
         Triple("blurple", "Blurple", Color(0xFF5865F2)),
         Triple("emerald", "Emerald", Color(0xFF23A55A)),
@@ -111,6 +126,7 @@ fun RustCordTheme(
     content: @Composable () -> Unit
 ) {
     val base = when (themeMode) {
+        "light" -> RustCordColors.LightPalette
         "amoled" -> RustCordColors.AmoledPalette
         "blurple" -> RustCordColors.BlurplePalette
         "crimson" -> RustCordColors.CrimsonPalette
@@ -119,18 +135,33 @@ fun RustCordTheme(
     }
     val palette = base.copy(blurple = RustCordColors.accentColorFor(accentColor))
 
-    val scheme = darkColorScheme(
-        primary = palette.blurple,
-        onPrimary = Color.White,
-        background = palette.chatBg,
-        onBackground = palette.textPrimary,
-        surface = palette.sidebarBg,
-        onSurface = palette.textPrimary,
-        surfaceVariant = palette.inputBg,
-        onSurfaceVariant = palette.textSecondary,
-        error = palette.dnd,
-        onError = Color.White
-    )
+    val scheme = if (palette.isLight) {
+        lightColorScheme(
+            primary = palette.blurple,
+            onPrimary = Color.White,
+            background = palette.chatBg,
+            onBackground = palette.textPrimary,
+            surface = palette.sidebarBg,
+            onSurface = palette.textPrimary,
+            surfaceVariant = palette.inputBg,
+            onSurfaceVariant = palette.textSecondary,
+            error = palette.dnd,
+            onError = Color.White
+        )
+    } else {
+        darkColorScheme(
+            primary = palette.blurple,
+            onPrimary = Color.White,
+            background = palette.chatBg,
+            onBackground = palette.textPrimary,
+            surface = palette.sidebarBg,
+            onSurface = palette.textPrimary,
+            surfaceVariant = palette.inputBg,
+            onSurfaceVariant = palette.textSecondary,
+            error = palette.dnd,
+            onError = Color.White
+        )
+    }
 
     CompositionLocalProvider(LocalRustCordPalette provides palette) {
         MaterialTheme(

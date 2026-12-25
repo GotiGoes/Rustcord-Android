@@ -611,6 +611,30 @@ impl DiscordHttp {
         let v = self.request_json(Method::POST, &path, Some(body)).await?;
         Ok(serde_json::from_value(v)?)
     }
+
+    pub async fn get_user_profile(&self, user_id: &str, guild_id: Option<&str>) -> Result<Value> {
+        let mut path = format!(
+            "/users/{}/profile?with_mutual_guilds=false&with_mutual_friends=false",
+            user_id
+        );
+        if let Some(gid) = guild_id.filter(|s| !s.is_empty()) {
+            path.push_str("&guild_id=");
+            path.push_str(gid);
+        }
+        match self.request_json(Method::GET, &path, None).await {
+            Ok(v) => Ok(v),
+            Err(_) => {
+                let fallback = format!("/users/{}", user_id);
+                let user = self.request_json(Method::GET, &fallback, None).await?;
+                Ok(json!({ "user": user }))
+            }
+        }
+    }
+
+    pub async fn get_guild_roles(&self, guild_id: &str) -> Result<Value> {
+        let path = format!("/guilds/{}/roles", guild_id);
+        self.request_json(Method::GET, &path, None).await
+    }
 }
 
 fn url_encode(input: &str) -> String {

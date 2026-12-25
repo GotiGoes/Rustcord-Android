@@ -99,10 +99,23 @@ data class RustCordUiState(
     val activeVoiceGuildName: String? = null,
     val voiceSelfMute: Boolean = false,
     val voiceSelfDeaf: Boolean = false,
+    val voiceOutputRoute: AudioOutputRoute = AudioOutputRoute.SPEAKER,
+    val voicePushToTalk: Boolean = false,
+    val voicePttPressed: Boolean = false,
+    val voiceUserVolumes: Map<String, Float> = emptyMap(),
+    val voiceLocallyMutedUsers: Set<String> = emptySet(),
+    val voicePingMs: Int = -1,
+    val voiceTxPackets: Long = 0L,
+    val voiceRxPackets: Long = 0L,
     val voiceParticipants: Map<String, List<VoiceParticipant>> = emptyMap(),
     val showVoiceSheet: Boolean = false,
     val showMembersSheet: Boolean = false,
     val inspectedUser: DiscordUser? = null,
+    val inspectedProfile: DiscordUserProfile? = null,
+    val isLoadingProfile: Boolean = false,
+    val streamerMode: Boolean = false,
+    val guildRoles: Map<String, List<DiscordRole>> = emptyMap(),
+    val memberRoleIds: Map<String, Map<String, List<String>>> = emptyMap(),
     val errorMessage: String? = null
 ) {
     val activeChannels: List<DiscordChannel>
@@ -142,7 +155,8 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
             recentEmojis = storage.loadRecentEmojis(),
             favoriteChannels = storage.loadFavoriteChannels(),
             savedAccounts = storage.loadSavedAccounts(),
-            rememberLastChannel = storage.isRememberLastChannel()
+            rememberLastChannel = storage.isRememberLastChannel(),
+            streamerMode = storage.isStreamerMode()
         )
     )
     val state: StateFlow<RustCordUiState> = _state.asStateFlow()
@@ -187,11 +201,14 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         recentEmojis = storage.loadRecentEmojis(),
         favoriteChannels = storage.loadFavoriteChannels(),
         savedAccounts = storage.loadSavedAccounts(),
-        rememberLastChannel = storage.isRememberLastChannel()
+        rememberLastChannel = storage.isRememberLastChannel(),
+        streamerMode = storage.isStreamerMode()
     )
 
     init {
         voiceAudioEngine.setAudioTuning(storage.getVoiceVadThreshold(), storage.getVoiceBitrateKbps())
+        VoiceForegroundService.onToggleMuteCallback = { toggleVoiceMute() }
+        VoiceForegroundService.onDisconnectCallback = { leaveVoiceChannel() }
         storage.loadToken()?.let { saved ->
             login(saved)
         }
@@ -230,6 +247,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         hasConnectedOnce = false
         lastTypingSentMs = 0L
         voiceAudioEngine.stop()
+        VoiceForegroundService.stop(getApplication())
         messageCache.clear()
         userCache.clear()
         RustCordBridge.disconnect()
@@ -296,6 +314,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         hasConnectedOnce = false
         lastTypingSentMs = 0L
         voiceAudioEngine.stop()
+        VoiceForegroundService.stop(getApplication())
         messageCache.clear()
         userCache.clear()
         RustCordBridge.disconnect()
@@ -367,6 +386,15 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
 
     fun selectGuild(guildId: String) {
         _state.update { it.copy(selectedGuildId = guildId) }
+        if (!_state.value.guildRoles.containsKey(guildId)) {
+            viewModelScope.launch {
+                RustCordBridge.getGuildRoles(guildId).onSuccess { roles ->
+                    _state.update { s ->
+                        s.copy(guildRoles = s.guildRoles + (guildId to roles))
+                    }
+                }
+            }
+        }
         if (_state.value.guildChannels.containsKey(guildId)) {
             return
         }
@@ -525,16 +553,25 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                 activeVoiceChannel = channel,
                 activeVoiceGuildName = guildName,
                 voiceSelfMute = mute,
+                voicePttPressed = false,
+                voicePingMs = -1,
+                voiceTxPackets = 0L,
+                voiceRxPackets = 0L,
                 voiceStatus = VoiceStatus.CONNECTING,
                 showVoiceSheet = true
             )
         }
+        voiceAudioEngine.clearPerUserMixState()
         voiceAudioEngine.setMuteDeaf(mute, deaf)
+        voiceAudioEngine.setOutputRoute(cur.voiceOutputRoute)
+        voiceAudioEngine.setPushToTalk(cur.voicePushToTalk)
+        VoiceForegroundService.startOrUpdate(getApplication(), channel.displayName, guildName, mute)
         RustCordBridge.joinVoice(gid, channel.id, mute, deaf)
     }
 
     fun leaveVoiceChannel() {
         voiceAudioEngine.stop()
+        VoiceForegroundService.stop(getApplication())
         RustCordBridge.leaveVoice()
         _state.update {
             it.copy(
@@ -542,6 +579,10 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                 activeVoiceGuildName = null,
                 voiceStatus = VoiceStatus.DISCONNECTED,
                 voiceDaveE2ee = false,
+                voicePttPressed = false,
+                voicePingMs = -1,
+                voiceTxPackets = 0L,
+                voiceRxPackets = 0L,
                 showVoiceSheet = false
             )
         }
@@ -552,8 +593,10 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         val deaf = if (!nextMute) false else _state.value.voiceSelfDeaf
         _state.update { it.copy(voiceSelfMute = nextMute, voiceSelfDeaf = deaf) }
         voiceAudioEngine.setMuteDeaf(nextMute, deaf)
-        if (_state.value.activeVoiceChannel != null) {
+        val ch = _state.value.activeVoiceChannel
+        if (ch != null) {
             RustCordBridge.updateVoiceState(nextMute, deaf)
+            VoiceForegroundService.startOrUpdate(getApplication(), ch.displayName, _state.value.activeVoiceGuildName, nextMute)
         }
     }
 
@@ -562,9 +605,45 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         val nextMute = if (nextDeaf) true else _state.value.voiceSelfMute
         _state.update { it.copy(voiceSelfMute = nextMute, voiceSelfDeaf = nextDeaf) }
         voiceAudioEngine.setMuteDeaf(nextMute, nextDeaf)
-        if (_state.value.activeVoiceChannel != null) {
+        val ch = _state.value.activeVoiceChannel
+        if (ch != null) {
             RustCordBridge.updateVoiceState(nextMute, nextDeaf)
+            VoiceForegroundService.startOrUpdate(getApplication(), ch.displayName, _state.value.activeVoiceGuildName, nextMute)
         }
+    }
+
+    fun setVoiceOutputRoute(route: AudioOutputRoute) {
+        _state.update { it.copy(voiceOutputRoute = route) }
+        voiceAudioEngine.setOutputRoute(route)
+    }
+
+    fun setVoicePushToTalk(enabled: Boolean) {
+        _state.update { it.copy(voicePushToTalk = enabled, voicePttPressed = false) }
+        voiceAudioEngine.setPushToTalk(enabled)
+    }
+
+    fun setVoicePttPressed(pressed: Boolean) {
+        if (!_state.value.voicePushToTalk) return
+        _state.update { it.copy(voicePttPressed = pressed) }
+        voiceAudioEngine.setPttActive(pressed)
+    }
+
+    fun setVoiceUserVolume(userId: String, gain: Float) {
+        val clamped = gain.coerceIn(0f, 2f)
+        _state.update { cur ->
+            cur.copy(voiceUserVolumes = cur.voiceUserVolumes + (userId to clamped))
+        }
+        voiceAudioEngine.setUserVolume(userId, clamped)
+    }
+
+    fun toggleVoiceUserLocalMute(userId: String) {
+        val currentlyMuted = userId in _state.value.voiceLocallyMutedUsers
+        val nextMuted = !currentlyMuted
+        _state.update { cur ->
+            val nextSet = if (nextMuted) cur.voiceLocallyMutedUsers + userId else cur.voiceLocallyMutedUsers - userId
+            cur.copy(voiceLocallyMutedUsers = nextSet)
+        }
+        voiceAudioEngine.setUserLocalMute(userId, nextMuted)
     }
 
     fun openVoiceSheet() {
@@ -584,15 +663,49 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun inspectUser(user: DiscordUser) {
-        _state.update { it.copy(inspectedUser = user) }
+        val gid = _state.value.selectedGuildId
+        _state.update {
+            it.copy(
+                inspectedUser = user,
+                inspectedProfile = null,
+                isLoadingProfile = true
+            )
+        }
+        viewModelScope.launch {
+            RustCordBridge.getUserProfile(user.id, gid)
+                .onSuccess { profile ->
+                    _state.update { cur ->
+                        if (cur.inspectedUser?.id != user.id) {
+                            cur
+                        } else {
+                            val nextRoles = if (gid != null && profile.guildRoleIds.isNotEmpty()) {
+                                val existingMap = cur.memberRoleIds[gid].orEmpty()
+                                cur.memberRoleIds + (gid to (existingMap + (user.id to profile.guildRoleIds)))
+                            } else {
+                                cur.memberRoleIds
+                            }
+                            cur.copy(
+                                inspectedProfile = profile,
+                                isLoadingProfile = false,
+                                memberRoleIds = nextRoles
+                            )
+                        }
+                    }
+                }
+                .onFailure {
+                    _state.update { cur ->
+                        if (cur.inspectedUser?.id == user.id) cur.copy(isLoadingProfile = false) else cur
+                    }
+                }
+        }
     }
 
     fun closeUserProfile() {
-        _state.update { it.copy(inspectedUser = null) }
+        _state.update { it.copy(inspectedUser = null, inspectedProfile = null, isLoadingProfile = false) }
     }
 
     fun startDmWithUser(user: DiscordUser) {
-        _state.update { it.copy(inspectedUser = null) }
+        _state.update { it.copy(inspectedUser = null, inspectedProfile = null, isLoadingProfile = false) }
         viewModelScope.launch {
             RustCordBridge.openDm(user.id)
                 .onSuccess { dm ->
@@ -1278,6 +1391,51 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         _state.update { it.copy(autoMuteOnVoiceJoin = enabled) }
     }
 
+    fun setStreamerMode(enabled: Boolean) {
+        storage.setStreamerMode(enabled)
+        _state.update { it.copy(streamerMode = enabled) }
+    }
+
+    fun exportSettingsJson(): String {
+        return storage.exportSettingsJson(_state.value.currentUser?.id)
+    }
+
+    fun importSettingsJson(rawJson: String): Result<Int> {
+        val uid = _state.value.currentUser?.id
+        val res = storage.importSettingsJson(rawJson, uid)
+        if (res.isSuccess) {
+            voiceAudioEngine.setAudioTuning(storage.getVoiceVadThreshold(), storage.getVoiceBitrateKbps())
+            _state.update {
+                it.copy(
+                    compactMode = storage.isCompactMode(),
+                    themeMode = storage.getThemeMode(),
+                    accentColor = storage.getAccentColor(),
+                    fontScale = storage.getFontScale(),
+                    messageDensity = storage.getMessageDensity(),
+                    avatarShape = storage.getAvatarShape(),
+                    use24HourTime = storage.isUse24HourTime(),
+                    highlightMentions = storage.isHighlightMentions(),
+                    showEmbeds = storage.isShowEmbeds(),
+                    showTypingIndicators = storage.isShowTypingIndicators(),
+                    sendTypingIndicator = storage.isSendTypingIndicator(),
+                    confirmBeforeDelete = storage.isConfirmBeforeDelete(),
+                    developerMode = storage.isDeveloperMode(),
+                    soundEffectsEnabled = storage.isSoundEffectsEnabled(),
+                    autoPlayVideos = storage.isAutoPlayVideos(),
+                    showMediaPreviews = storage.isShowMediaPreviews(),
+                    voiceVadThreshold = storage.getVoiceVadThreshold(),
+                    voiceBitrateKbps = storage.getVoiceBitrateKbps(),
+                    autoMuteOnVoiceJoin = storage.isAutoMuteOnVoiceJoin(),
+                    rememberLastChannel = storage.isRememberLastChannel(),
+                    streamerMode = storage.isStreamerMode(),
+                    recentEmojis = storage.loadRecentEmojis(),
+                    favoriteChannels = storage.loadFavoriteChannels(uid)
+                )
+            }
+        }
+        return res
+    }
+
     fun resetSettingsToDefaults() {
         storage.resetSettings()
         voiceAudioEngine.setAudioTuning(220f, 64)
@@ -1301,7 +1459,8 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                 showMediaPreviews = true,
                 voiceVadThreshold = 220f,
                 voiceBitrateKbps = 64,
-                autoMuteOnVoiceJoin = false
+                autoMuteOnVoiceJoin = false,
+                streamerMode = false
             )
         }
     }
@@ -1413,10 +1572,18 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                 }
                 if (msg.author.id != myId &&
                     curState.soundEffectsEnabled &&
+                    !curState.streamerMode &&
                     curState.presenceStatus != "dnd" &&
                     (isDm || mentionsMe)
                 ) {
                     SoundEffects.playNotification(getApplication())
+                }
+                val msgGuildId = payload.optString("guild_id").takeIf { it.isNotBlank() } ?: curState.selectedGuildId
+                if (msgGuildId != null && msg.memberRoleIds.isNotEmpty()) {
+                    _state.update { cur ->
+                        val existingMap = cur.memberRoleIds[msgGuildId].orEmpty()
+                        cur.copy(memberRoleIds = cur.memberRoleIds + (msgGuildId to (existingMap + (msg.author.id to msg.memberRoleIds))))
+                    }
                 }
                 // Also update cached messages for background channels
                 messageCache[msg.channelId]?.let { existing ->
@@ -1506,8 +1673,12 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                 if (st == VoiceStatus.CONNECTED) {
                     val cur = _state.value
                     voiceAudioEngine.start(cur.voiceSelfMute, cur.voiceSelfDeaf)
+                    cur.activeVoiceChannel?.let { ch ->
+                        VoiceForegroundService.startOrUpdate(getApplication(), ch.displayName, cur.activeVoiceGuildName, cur.voiceSelfMute)
+                    }
                 } else if (st == VoiceStatus.DISCONNECTED || st == VoiceStatus.ERROR) {
                     voiceAudioEngine.stop()
+                    VoiceForegroundService.stop(getApplication())
                 }
                 _state.update {
                     it.copy(
@@ -1550,12 +1721,17 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                     val selfLeft = uid == cur.currentUser?.id && cid.isNullOrBlank()
                     if (selfLeft) {
                         voiceAudioEngine.stop()
+                        VoiceForegroundService.stop(getApplication())
                         cur.copy(
                             voiceParticipants = nextMap,
                             activeVoiceChannel = null,
                             activeVoiceGuildName = null,
                             voiceStatus = VoiceStatus.DISCONNECTED,
                             voiceDaveE2ee = false,
+                            voicePttPressed = false,
+                            voicePingMs = -1,
+                            voiceTxPackets = 0L,
+                            voiceRxPackets = 0L,
                             showVoiceSheet = false
                         )
                     } else {
@@ -1565,14 +1741,30 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
             }
             "VOICE_SPEAKING" -> {
                 val uid = payload.optString("user_id")
+                val ssrc = payload.optInt("ssrc", 0)
                 val speaking = payload.optInt("speaking", 0) != 0
                 if (uid.isNotBlank()) {
+                    if (ssrc != 0) {
+                        voiceAudioEngine.registerSsrcUser(ssrc, uid)
+                    }
                     _state.update { cur ->
                         val nextMap = cur.voiceParticipants.mapValues { (_, list) ->
                             list.map { p -> if (p.userId == uid) p.copy(speaking = speaking) else p }
                         }
                         cur.copy(voiceParticipants = nextMap)
                     }
+                }
+            }
+            "VOICE_STATS" -> {
+                val ping = payload.optInt("ping_ms", -1)
+                val tx = payload.optLong("tx_packets", 0L)
+                val rx = payload.optLong("rx_packets", 0L)
+                _state.update { cur ->
+                    cur.copy(
+                        voicePingMs = if (ping >= 0) ping else cur.voicePingMs,
+                        voiceTxPackets = tx,
+                        voiceRxPackets = rx
+                    )
                 }
             }
             "TYPING_START" -> {
@@ -1658,6 +1850,9 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
     override fun onCleared() {
         super.onCleared()
         voiceAudioEngine.stop()
+        VoiceForegroundService.stop(getApplication())
+        VoiceForegroundService.onToggleMuteCallback = null
+        VoiceForegroundService.onDisconnectCallback = null
         pollJob?.cancel()
         channelLoadJob?.cancel()
         olderMessagesJob?.cancel()

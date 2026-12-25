@@ -262,7 +262,7 @@ fun MainScreen(
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = LocalRustCordPalette.current.sidebarBg,
-                        titleContentColor = RustCordColors.TextPrimary
+                        titleContentColor = LocalRustCordPalette.current.textPrimary
                     ),
                     navigationIcon = {
                         IconButton(onClick = { scope.launch { drawerState.open() } }) {
@@ -291,7 +291,7 @@ fun MainScreen(
                             state.selectedChannel?.topic?.takeIf { it.isNotBlank() }?.let { topic ->
                                 Text(
                                     text = topic,
-                                    color = RustCordColors.TextMuted,
+                                    color = LocalRustCordPalette.current.textMuted,
                                     fontSize = 11.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -370,13 +370,48 @@ fun MainScreen(
                     }
                 }
 
+                AnimatedVisibility(visible = state.streamerMode) {
+                    Surface(
+                        color = Color(0xFF593695),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.VisibilityOff,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Streamer Mode Enabled • Sensitive info hidden",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = { viewModel.setStreamerMode(false) },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier.height(26.dp)
+                            ) {
+                                Text("Disable", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+
                 AnimatedVisibility(visible = state.activeVoiceChannel != null) {
                     VoiceConnectedBanner(
                         state = state,
                         onOpenVoiceRoom = { viewModel.openVoiceSheet() },
                         onToggleMute = { viewModel.toggleVoiceMute() },
                         onToggleDeaf = { viewModel.toggleVoiceDeaf() },
-                        onDisconnect = { viewModel.leaveVoiceChannel() }
+                        onDisconnect = { viewModel.leaveVoiceChannel() },
+                        onPttPressedChange = { viewModel.setVoicePttPressed(it) }
                     )
                 }
 
@@ -405,12 +440,16 @@ fun MainScreen(
                             val channelLookup = remember(state.activeChannels) {
                                 state.activeChannels.associate { it.id to it.displayName }
                             }
+                            val activeGuildRoles = state.selectedGuildId?.let { state.guildRoles[it] }.orEmpty()
+                            val activeMemberRoles = state.selectedGuildId?.let { state.memberRoleIds[it] }.orEmpty()
                             MessageFeed(
                                 channel = state.selectedChannel,
                                 currentUserId = state.currentUser?.id,
                                 messages = state.messages,
                                 userLookup = userLookup,
                                 channelLookup = channelLookup,
+                                guildRoles = activeGuildRoles,
+                                memberRoleIds = activeMemberRoles,
                                 compactMode = state.compactMode,
                                 fontScale = state.fontScale,
                                 messageDensity = state.messageDensity,
@@ -442,7 +481,7 @@ fun MainScreen(
                     val suffix = if (state.typingUsers.size == 1) "is typing…" else "are typing…"
                     Text(
                         text = "$names $suffix",
-                        color = RustCordColors.TextSecondary,
+                        color = LocalRustCordPalette.current.textSecondary,
                         fontSize = 12.sp,
                         fontStyle = FontStyle.Italic,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
@@ -702,7 +741,7 @@ fun MainScreen(
                             }
                             Text(
                                 text = label,
-                                color = RustCordColors.TextSecondary,
+                                color = LocalRustCordPalette.current.textSecondary,
                                 fontSize = 12.sp,
                                 modifier = Modifier.weight(1f)
                             )
@@ -721,13 +760,13 @@ fun MainScreen(
                                         Icon(
                                             Icons.Rounded.AlternateEmail,
                                             contentDescription = "Toggle reply ping",
-                                            tint = if (state.replyPing) LocalRustCordPalette.current.blurple else RustCordColors.TextMuted,
+                                            tint = if (state.replyPing) LocalRustCordPalette.current.blurple else LocalRustCordPalette.current.textMuted,
                                             modifier = Modifier.size(14.dp)
                                         )
                                         Spacer(Modifier.width(3.dp))
                                         Text(
                                             text = if (state.replyPing) "ON" else "OFF",
-                                            color = if (state.replyPing) LocalRustCordPalette.current.textPrimary else RustCordColors.TextMuted,
+                                            color = if (state.replyPing) LocalRustCordPalette.current.textPrimary else LocalRustCordPalette.current.textMuted,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold
                                         )
@@ -746,7 +785,7 @@ fun MainScreen(
                                 },
                                 modifier = Modifier.size(28.dp)
                             ) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Cancel", tint = RustCordColors.TextMuted)
+                                Icon(Icons.Rounded.Close, contentDescription = "Cancel", tint = LocalRustCordPalette.current.textMuted)
                             }
                         }
                     }
@@ -787,7 +826,7 @@ fun MainScreen(
                             Icon(
                                 Icons.Rounded.AttachFile,
                                 contentDescription = "Attach file",
-                                tint = if (state.editingMessage == null) RustCordColors.TextSecondary else RustCordColors.TextMuted.copy(alpha = 0.4f)
+                                tint = if (state.editingMessage == null) LocalRustCordPalette.current.textSecondary else LocalRustCordPalette.current.textMuted.copy(alpha = 0.4f)
                             )
                         }
 
@@ -803,7 +842,7 @@ fun MainScreen(
                             placeholder = {
                                 Text(
                                     "Message ${state.selectedChannel.displayName}",
-                                    color = RustCordColors.TextMuted,
+                                    color = LocalRustCordPalette.current.textMuted,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -820,7 +859,7 @@ fun MainScreen(
                                         Icon(
                                             Icons.Rounded.TextFormat,
                                             contentDescription = "Formatting",
-                                            tint = if (showFormatBar) LocalRustCordPalette.current.blurple else RustCordColors.TextMuted,
+                                            tint = if (showFormatBar) LocalRustCordPalette.current.blurple else LocalRustCordPalette.current.textMuted,
                                             modifier = Modifier.size(20.dp)
                                         )
                                     }
@@ -834,7 +873,7 @@ fun MainScreen(
                                         Icon(
                                             Icons.Rounded.Mood,
                                             contentDescription = "Quick emoji",
-                                            tint = if (showEmojiBar) LocalRustCordPalette.current.blurple else RustCordColors.TextMuted,
+                                            tint = if (showEmojiBar) LocalRustCordPalette.current.blurple else LocalRustCordPalette.current.textMuted,
                                             modifier = Modifier.size(20.dp)
                                         )
                                     }
@@ -1024,11 +1063,11 @@ fun MainScreen(
                     "Pinned Messages",
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
-                    color = RustCordColors.TextPrimary
+                    color = LocalRustCordPalette.current.textPrimary
                 )
                 Spacer(Modifier.height(12.dp))
                 if (state.pinnedMessages.isEmpty()) {
-                    Text("No pinned messages in this channel.", color = RustCordColors.TextMuted)
+                    Text("No pinned messages in this channel.", color = LocalRustCordPalette.current.textMuted)
                 } else {
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         items(state.pinnedMessages, key = { it.id }) { pin ->
@@ -1041,12 +1080,12 @@ fun MainScreen(
                                     Text(
                                         pin.author.displayName,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = RustCordColors.TextPrimary,
+                                        color = LocalRustCordPalette.current.textPrimary,
                                         fontSize = 14.sp
                                     )
                                     Text(
                                         pin.content.ifBlank { "[Attachment / Embed]" },
-                                        color = RustCordColors.TextSecondary,
+                                        color = LocalRustCordPalette.current.textSecondary,
                                         fontSize = 13.sp,
                                         modifier = Modifier.padding(top = 4.dp)
                                     )
@@ -1130,7 +1169,7 @@ fun MainScreen(
                         Text(state.searchError, color = Color(0xFFF5D08A), fontSize = 13.sp)
                     }
                     state.searchResults.isEmpty() -> {
-                        Text("Enter a keyword to search this server.", color = RustCordColors.TextMuted, fontSize = 13.sp)
+                        Text("Enter a keyword to search this server.", color = LocalRustCordPalette.current.textMuted, fontSize = 13.sp)
                     }
                     else -> {
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1145,19 +1184,19 @@ fun MainScreen(
                                             Text(
                                                 hit.author.displayName,
                                                 fontWeight = FontWeight.SemiBold,
-                                                color = RustCordColors.TextPrimary,
+                                                color = LocalRustCordPalette.current.textPrimary,
                                                 fontSize = 13.sp
                                             )
                                             Spacer(Modifier.width(8.dp))
                                             Text(
                                                 formatLocalTimestamp(hit.timestamp, use24Hour = state.use24HourTime),
-                                                color = RustCordColors.TextMuted,
+                                                color = LocalRustCordPalette.current.textMuted,
                                                 fontSize = 11.sp
                                             )
                                         }
                                         Text(
                                             hit.content.ifBlank { "[Attachment / Embed]" },
-                                            color = RustCordColors.TextSecondary,
+                                            color = LocalRustCordPalette.current.textSecondary,
                                             fontSize = 13.sp,
                                             modifier = Modifier.padding(top = 4.dp)
                                         )
@@ -1199,7 +1238,12 @@ fun MainScreen(
             onDismiss = { viewModel.closeVoiceSheet() },
             onToggleMute = { viewModel.toggleVoiceMute() },
             onToggleDeaf = { viewModel.toggleVoiceDeaf() },
-            onDisconnect = { viewModel.leaveVoiceChannel() }
+            onDisconnect = { viewModel.leaveVoiceChannel() },
+            onSelectOutputRoute = { viewModel.setVoiceOutputRoute(it) },
+            onTogglePushToTalk = { viewModel.setVoicePushToTalk(it) },
+            onPttPressedChange = { viewModel.setVoicePttPressed(it) },
+            onSetUserVolume = { uid, gain -> viewModel.setVoiceUserVolume(uid, gain) },
+            onToggleUserLocalMute = { uid -> viewModel.toggleVoiceUserLocalMute(uid) }
         )
     }
 
@@ -1236,7 +1280,11 @@ fun MainScreen(
             isSelf = profileUser.id == state.currentUser?.id,
             onDismiss = { viewModel.closeUserProfile() },
             onMessageUser = { viewModel.startDmWithUser(it) },
-            onMentionUser = { u -> appendToComposer("<@${u.id}> ") }
+            onMentionUser = { u -> appendToComposer("<@${u.id}> ") },
+            profile = state.inspectedProfile,
+            isLoadingProfile = state.isLoadingProfile,
+            guildRoles = state.selectedGuildId?.let { state.guildRoles[it] }.orEmpty(),
+            streamerMode = state.streamerMode
         )
     }
 
@@ -1462,7 +1510,7 @@ private fun DiscordDrawerContent(
                             Box(contentAlignment = Alignment.Center) {
                                 Text(
                                     text = guild.initials,
-                                    color = RustCordColors.TextPrimary,
+                                    color = LocalRustCordPalette.current.textPrimary,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 14.sp
                                 )
@@ -1485,7 +1533,7 @@ private fun DiscordDrawerContent(
 
                 Text(
                     text = headerTitle,
-                    color = RustCordColors.TextPrimary,
+                    color = LocalRustCordPalette.current.textPrimary,
                     fontWeight = FontWeight.Bold,
                     fontSize = 16.sp,
                     maxLines = 1,
@@ -1507,13 +1555,13 @@ private fun DiscordDrawerContent(
                         Icon(
                             Icons.Rounded.Search,
                             contentDescription = null,
-                            tint = RustCordColors.TextMuted,
+                            tint = LocalRustCordPalette.current.textMuted,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
                             "Quick Switcher...",
-                            color = RustCordColors.TextMuted,
+                            color = LocalRustCordPalette.current.textMuted,
                             fontSize = 12.5.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -1571,7 +1619,7 @@ private fun DiscordDrawerContent(
                                         Spacer(Modifier.width(10.dp))
                                         Text(
                                             "Friends",
-                                            color = RustCordColors.TextPrimary,
+                                            color = LocalRustCordPalette.current.textPrimary,
                                             fontWeight = FontWeight.SemiBold,
                                             fontSize = 14.sp,
                                             modifier = Modifier.weight(1f)
@@ -1610,7 +1658,7 @@ private fun DiscordDrawerContent(
                                     Spacer(Modifier.width(4.dp))
                                     Text(
                                         "FAVORITES",
-                                        color = RustCordColors.TextMuted,
+                                        color = LocalRustCordPalette.current.textMuted,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -1644,7 +1692,7 @@ private fun DiscordDrawerContent(
                                     Spacer(Modifier.width(8.dp))
                                     Text(
                                         text = fav.name,
-                                        color = if (isSel) RustCordColors.TextPrimary else RustCordColors.TextSecondary,
+                                        color = if (isSel) LocalRustCordPalette.current.textPrimary else LocalRustCordPalette.current.textSecondary,
                                         fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal,
                                         fontSize = 13.5.sp,
                                         maxLines = 1,
@@ -1675,13 +1723,13 @@ private fun DiscordDrawerContent(
                                     Icon(
                                         imageVector = if (collapsed) Icons.Rounded.ChevronRight else Icons.Rounded.ExpandMore,
                                         contentDescription = null,
-                                        tint = RustCordColors.TextMuted,
+                                        tint = LocalRustCordPalette.current.textMuted,
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Spacer(Modifier.width(2.dp))
                                     Text(
                                         text = ch.displayName.uppercase(),
-                                        color = RustCordColors.TextMuted,
+                                        color = LocalRustCordPalette.current.textMuted,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1,
@@ -1716,7 +1764,7 @@ private fun DiscordDrawerContent(
                                                 else -> Icons.Rounded.Tag
                                             },
                                             contentDescription = null,
-                                            tint = if (selected || unread) RustCordColors.TextPrimary else RustCordColors.TextMuted,
+                                            tint = if (selected || unread) LocalRustCordPalette.current.textPrimary else LocalRustCordPalette.current.textMuted,
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
@@ -1724,9 +1772,9 @@ private fun DiscordDrawerContent(
                                     Text(
                                         text = ch.displayName,
                                         color = when {
-                                            selected || unread -> RustCordColors.TextPrimary
-                                            ch.isVoice -> RustCordColors.TextMuted
-                                            else -> RustCordColors.TextSecondary
+                                            selected || unread -> LocalRustCordPalette.current.textPrimary
+                                            ch.isVoice -> LocalRustCordPalette.current.textMuted
+                                            else -> LocalRustCordPalette.current.textSecondary
                                         },
                                         fontWeight = if (selected || unread) FontWeight.SemiBold else FontWeight.Normal,
                                         fontSize = 14.sp,
@@ -1845,7 +1893,7 @@ private fun DiscordDrawerContent(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = state.currentUser?.displayName ?: "User",
-                        color = RustCordColors.TextPrimary,
+                        color = LocalRustCordPalette.current.textPrimary,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -1855,17 +1903,17 @@ private fun DiscordDrawerContent(
                         text = state.customStatusText.ifBlank {
                             state.presenceStatus.replaceFirstChar { it.uppercase() }
                         },
-                        color = RustCordColors.TextMuted,
+                        color = LocalRustCordPalette.current.textMuted,
                         fontSize = 11.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
                 IconButton(onClick = onOpenAccountSwitcher) {
-                    Icon(Icons.Rounded.SwitchAccount, contentDescription = "Switch Account", tint = RustCordColors.TextSecondary)
+                    Icon(Icons.Rounded.SwitchAccount, contentDescription = "Switch Account", tint = LocalRustCordPalette.current.textSecondary)
                 }
                 IconButton(onClick = onOpenSettings) {
-                    Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = RustCordColors.TextSecondary)
+                    Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = LocalRustCordPalette.current.textSecondary)
                 }
             }
         }
@@ -1909,6 +1957,8 @@ private fun MessageFeed(
     messages: List<DiscordMessage>,
     userLookup: Map<String, String>,
     channelLookup: Map<String, String>,
+    guildRoles: List<DiscordRole> = emptyList(),
+    memberRoleIds: Map<String, List<String>> = emptyMap(),
     compactMode: Boolean,
     fontScale: Float,
     messageDensity: String,
@@ -1979,7 +2029,7 @@ private fun MessageFeed(
                     CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
                 } else if (messages.size >= 25) {
                     TextButton(onClick = onLoadOlder) {
-                        Text("Load older messages", color = RustCordColors.TextSecondary, fontSize = 12.sp)
+                        Text("Load older messages", color = LocalRustCordPalette.current.textSecondary, fontSize = 12.sp)
                     }
                 } else {
                     Surface(
@@ -2006,7 +2056,7 @@ private fun MessageFeed(
                     channel.topic?.takeIf { it.isNotBlank() }?.let { t ->
                         Text(
                             text = t,
-                            color = RustCordColors.TextMuted,
+                            color = LocalRustCordPalette.current.textMuted,
                             fontSize = 13.sp,
                             modifier = Modifier.padding(top = 4.dp)
                         )
@@ -2025,12 +2075,20 @@ private fun MessageFeed(
             if (showDateDivider) {
                 DateDivider(currDate)
             }
+            val roleIdsForAuthor = msg.memberRoleIds.ifEmpty { memberRoleIds[msg.author.id].orEmpty() }
+            val authorRoleColor = if (roleIdsForAuthor.isNotEmpty() && guildRoles.isNotEmpty()) {
+                val rset = roleIdsForAuthor.toSet()
+                guildRoles.firstOrNull { it.id in rset && it.color != 0 }?.let { Color(0xFF000000L or it.color.toLong()) }
+            } else {
+                null
+            }
             MessageRow(
                 message = msg,
                 currentUserId = currentUserId,
                 grouped = grouped,
                 userLookup = userLookup,
                 channelLookup = channelLookup,
+                authorRoleColor = authorRoleColor,
                 compactMode = compactMode,
                 fontScale = fontScale,
                 messageDensity = messageDensity,
@@ -2075,7 +2133,7 @@ private fun DateDivider(dateText: String) {
         HorizontalDivider(color = LocalRustCordPalette.current.divider, modifier = Modifier.weight(1f))
         Text(
             text = dateText,
-            color = RustCordColors.TextMuted,
+            color = LocalRustCordPalette.current.textMuted,
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(horizontal = 10.dp)
@@ -2092,6 +2150,7 @@ private fun MessageRow(
     grouped: Boolean,
     userLookup: Map<String, String>,
     channelLookup: Map<String, String>,
+    authorRoleColor: Color? = null,
     compactMode: Boolean,
     fontScale: Float,
     messageDensity: String,
@@ -2147,13 +2206,13 @@ private fun MessageRow(
                 Icon(
                     Icons.Rounded.Reply,
                     contentDescription = null,
-                    tint = RustCordColors.TextMuted,
+                    tint = LocalRustCordPalette.current.textMuted,
                     modifier = Modifier.size(14.dp)
                 )
                 Spacer(Modifier.width(4.dp))
                 Text(
                     text = "${ref.authorName}: ${ref.content.ifBlank { "[Attachment]" }}",
-                    color = RustCordColors.TextMuted,
+                    color = LocalRustCordPalette.current.textMuted,
                     fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -2175,8 +2234,8 @@ private fun MessageRow(
                 if (!grouped) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = message.author.displayName,
-                            color = RustCordColors.TextPrimary,
+                            text = message.memberNick?.takeIf { it.isNotBlank() } ?: message.author.displayName,
+                            color = authorRoleColor ?: LocalRustCordPalette.current.textPrimary,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 14.sp,
                             modifier = Modifier.clickable { onUserClick(message.author) }
@@ -2199,7 +2258,7 @@ private fun MessageRow(
                         Spacer(Modifier.width(8.dp))
                         Text(
                             text = formatLocalTimestamp(message.timestamp, use24Hour = use24HourTime),
-                            color = RustCordColors.TextMuted,
+                            color = LocalRustCordPalette.current.textMuted,
                             fontSize = 11.sp
                         )
                     }
@@ -2372,10 +2431,10 @@ private fun MessageRow(
                             )
                             Column(modifier = Modifier.padding(10.dp)) {
                                 emb.title?.let {
-                                    Text(it, color = RustCordColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                    Text(it, color = LocalRustCordPalette.current.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                                 }
                                 emb.description?.let {
-                                    Text(it, color = RustCordColors.TextSecondary, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+                                    Text(it, color = LocalRustCordPalette.current.textSecondary, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
                                 }
                                 emb.fields.forEach { field ->
                                     Spacer(Modifier.height(6.dp))
@@ -2390,7 +2449,7 @@ private fun MessageRow(
                                     if (field.value.isNotBlank()) {
                                         Text(
                                             text = field.value,
-                                            color = RustCordColors.TextSecondary,
+                                            color = LocalRustCordPalette.current.textSecondary,
                                             fontSize = 12.5.sp,
                                             modifier = Modifier.padding(top = 2.dp)
                                         )
@@ -2410,7 +2469,7 @@ private fun MessageRow(
                                     )
                                 }
                                 emb.footerText?.let {
-                                    Text(it, color = RustCordColors.TextMuted, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
+                                    Text(it, color = LocalRustCordPalette.current.textMuted, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
                                 }
                             }
                         }
@@ -2428,7 +2487,7 @@ private fun MessageRow(
                             ) {
                                 Text(
                                     text = "${r.emojiName} ${r.count}",
-                                    color = if (r.me) Color.White else RustCordColors.TextSecondary,
+                                    color = if (r.me) Color.White else LocalRustCordPalette.current.textSecondary,
                                     fontSize = 12.sp,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
@@ -2496,9 +2555,9 @@ private fun EmptyChannelState(onOpenDrawer: () -> Unit) {
         verticalArrangement = Arrangement.Center,
         modifier = Modifier.fillMaxSize().padding(24.dp)
     ) {
-        Text("No channel selected", color = RustCordColors.TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Text("No channel selected", color = LocalRustCordPalette.current.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
-        Text("Open the drawer to pick a server or direct message.", color = RustCordColors.TextMuted, fontSize = 13.sp)
+        Text("Open the drawer to pick a server or direct message.", color = LocalRustCordPalette.current.textMuted, fontSize = 13.sp)
         Spacer(Modifier.height(16.dp))
         Button(onClick = onOpenDrawer, colors = ButtonDefaults.buttonColors(containerColor = RustCordColors.Blurple)) {
             Text("Browse Channels")
@@ -2510,7 +2569,7 @@ private fun EmptyChannelState(onOpenDrawer: () -> Unit) {
 private fun SheetActionRow(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
-    tint: Color = RustCordColors.TextPrimary,
+    tint: Color = LocalRustCordPalette.current.textPrimary,
     onClick: () -> Unit
 ) {
     Row(

@@ -209,6 +209,114 @@ class TokenStorage(context: Context) {
         settingsPrefs.edit().putBoolean("remember_last_channel", enabled).apply()
     }
 
+    fun isStreamerMode(): Boolean = settingsPrefs.getBoolean("streamer_mode", false)
+    fun setStreamerMode(enabled: Boolean) {
+        settingsPrefs.edit().putBoolean("streamer_mode", enabled).apply()
+    }
+
+    fun exportSettingsJson(userId: String? = null): String {
+        val root = JSONObject()
+        root.put("app", "RustCord-Android")
+        root.put("version", 1)
+        val s = JSONObject().apply {
+            put("themeMode", getThemeMode())
+            put("accentColor", getAccentColor())
+            put("compactMode", isCompactMode())
+            put("fontScale", getFontScale().toDouble())
+            put("messageDensity", getMessageDensity())
+            put("avatarShape", getAvatarShape())
+            put("use24HourTime", isUse24HourTime())
+            put("highlightMentions", isHighlightMentions())
+            put("showEmbeds", isShowEmbeds())
+            put("showTypingIndicators", isShowTypingIndicators())
+            put("sendTypingIndicator", isSendTypingIndicator())
+            put("confirmBeforeDelete", isConfirmBeforeDelete())
+            put("developerMode", isDeveloperMode())
+            put("soundEffectsEnabled", isSoundEffectsEnabled())
+            put("autoPlayVideos", isAutoPlayVideos())
+            put("showMediaPreviews", isShowMediaPreviews())
+            put("voiceVadThreshold", getVoiceVadThreshold().toDouble())
+            put("voiceBitrateKbps", getVoiceBitrateKbps())
+            put("autoMuteOnVoiceJoin", isAutoMuteOnVoiceJoin())
+            put("rememberLastChannel", isRememberLastChannel())
+            put("streamerMode", isStreamerMode())
+        }
+        root.put("settings", s)
+        val emojisArr = JSONArray()
+        loadRecentEmojis().forEach { emojisArr.put(it) }
+        root.put("recentEmojis", emojisArr)
+        val favsArr = JSONArray()
+        loadFavoriteChannels(userId).forEach { f ->
+            favsArr.put(
+                JSONObject().apply {
+                    put("channelId", f.channelId)
+                    put("guildId", f.guildId ?: "")
+                    put("name", f.name)
+                    put("isDm", f.isDm)
+                    put("isVoice", f.isVoice)
+                    put("isForum", f.isForum)
+                }
+            )
+        }
+        root.put("favoriteChannels", favsArr)
+        return root.toString(2)
+    }
+
+    fun importSettingsJson(rawJson: String, userId: String? = null): Result<Int> = runCatching {
+        val root = JSONObject(rawJson.trim())
+        val s = root.optJSONObject("settings") ?: root
+        var applied = 0
+        if (s.has("themeMode")) { setThemeMode(s.optString("themeMode", "dark")); applied++ }
+        if (s.has("accentColor")) { setAccentColor(s.optString("accentColor", "blurple")); applied++ }
+        if (s.has("compactMode")) { setCompactMode(s.optBoolean("compactMode", false)); applied++ }
+        if (s.has("fontScale")) { setFontScale(s.optDouble("fontScale", 1.0).toFloat().coerceIn(0.85f, 1.35f)); applied++ }
+        if (s.has("messageDensity")) { setMessageDensity(s.optString("messageDensity", "cozy")); applied++ }
+        if (s.has("avatarShape")) { setAvatarShape(s.optString("avatarShape", "circle")); applied++ }
+        if (s.has("use24HourTime")) { setUse24HourTime(s.optBoolean("use24HourTime", true)); applied++ }
+        if (s.has("highlightMentions")) { setHighlightMentions(s.optBoolean("highlightMentions", true)); applied++ }
+        if (s.has("showEmbeds")) { setShowEmbeds(s.optBoolean("showEmbeds", true)); applied++ }
+        if (s.has("showTypingIndicators")) { setShowTypingIndicators(s.optBoolean("showTypingIndicators", true)); applied++ }
+        if (s.has("sendTypingIndicator")) { setSendTypingIndicator(s.optBoolean("sendTypingIndicator", true)); applied++ }
+        if (s.has("confirmBeforeDelete")) { setConfirmBeforeDelete(s.optBoolean("confirmBeforeDelete", true)); applied++ }
+        if (s.has("developerMode")) { setDeveloperMode(s.optBoolean("developerMode", false)); applied++ }
+        if (s.has("soundEffectsEnabled")) { setSoundEffectsEnabled(s.optBoolean("soundEffectsEnabled", true)); applied++ }
+        if (s.has("autoPlayVideos")) { setAutoPlayVideos(s.optBoolean("autoPlayVideos", true)); applied++ }
+        if (s.has("showMediaPreviews")) { setShowMediaPreviews(s.optBoolean("showMediaPreviews", true)); applied++ }
+        if (s.has("voiceVadThreshold")) { setVoiceVadThreshold(s.optDouble("voiceVadThreshold", 220.0).toFloat().coerceIn(80f, 800f)); applied++ }
+        if (s.has("voiceBitrateKbps")) { setVoiceBitrateKbps(s.optInt("voiceBitrateKbps", 64).coerceIn(32, 96)); applied++ }
+        if (s.has("autoMuteOnVoiceJoin")) { setAutoMuteOnVoiceJoin(s.optBoolean("autoMuteOnVoiceJoin", false)); applied++ }
+        if (s.has("rememberLastChannel")) { setRememberLastChannel(s.optBoolean("rememberLastChannel", true)); applied++ }
+        if (s.has("streamerMode")) { setStreamerMode(s.optBoolean("streamerMode", false)); applied++ }
+
+        root.optJSONArray("recentEmojis")?.let { arr ->
+            val list = (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { e -> e.isNotBlank() } }
+            if (list.isNotEmpty()) {
+                saveRecentEmojis(list)
+                applied++
+            }
+        }
+        root.optJSONArray("favoriteChannels")?.let { arr ->
+            val list = (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val cid = o.optString("channelId").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                FavoriteChannel(
+                    channelId = cid,
+                    guildId = o.optString("guildId").takeIf { it.isNotBlank() },
+                    name = o.optString("name", "channel"),
+                    isDm = o.optBoolean("isDm", false),
+                    isVoice = o.optBoolean("isVoice", false),
+                    isForum = o.optBoolean("isForum", false)
+                )
+            }
+            if (list.isNotEmpty()) {
+                saveFavoriteChannels(list, userId)
+                applied++
+            }
+        }
+        if (applied == 0) error("No recognized RustCord settings found in JSON")
+        applied
+    }
+
     fun saveLastChannel(userId: String, guildId: String?, channelId: String) {
         settingsPrefs.edit()
             .putString("last_guild_$userId", guildId ?: "")

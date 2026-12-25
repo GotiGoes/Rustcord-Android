@@ -46,6 +46,9 @@ fun SettingsScreen(
     var customStatusInput by remember(state.customStatusText) { mutableStateOf(state.customStatusText) }
     var showSignOutConfirm by remember { mutableStateOf(false) }
     var showResetConfirm by remember { mutableStateOf(false) }
+    var exportedJsonPreview by remember { mutableStateOf<String?>(null) }
+    var showImportDialog by remember { mutableStateOf(false) }
+    var importJsonInput by remember { mutableStateOf("") }
     var feedbackBanner by remember { mutableStateOf<String?>(null) }
 
     Scaffold(
@@ -252,6 +255,7 @@ fun SettingsScreen(
                         items(
                             listOf(
                                 "dark" to "Ash Dark",
+                                "light" to "Light",
                                 "amoled" to "Midnight AMOLED",
                                 "blurple" to "Blurple",
                                 "crimson" to "Crimson Dusk",
@@ -520,6 +524,36 @@ fun SettingsScreen(
                     }
                 )
                 HorizontalDivider(color = palette.divider)
+                SettingsToggleRow(
+                    icon = Icons.Rounded.VisibilityOff,
+                    title = "Streamer Mode",
+                    subtitle = "Hide usernames/IDs in profiles & silence notification sounds",
+                    checked = state.streamerMode,
+                    onCheckedChange = { viewModel.setStreamerMode(it) }
+                )
+                HorizontalDivider(color = palette.divider)
+                SettingsActionRow(
+                    icon = Icons.Rounded.FileUpload,
+                    title = "Export Settings (JSON)",
+                    subtitle = "Copy theme, chat, voice & favorites backup (excludes tokens)",
+                    onClick = {
+                        val json = viewModel.exportSettingsJson()
+                        clipboard.setText(AnnotatedString(json))
+                        exportedJsonPreview = json
+                        feedbackBanner = "Settings JSON copied to clipboard"
+                    }
+                )
+                HorizontalDivider(color = palette.divider)
+                SettingsActionRow(
+                    icon = Icons.Rounded.FileDownload,
+                    title = "Import Settings (JSON)",
+                    subtitle = "Restore preferences from an exported RustCord JSON backup",
+                    onClick = {
+                        importJsonInput = ""
+                        showImportDialog = true
+                    }
+                )
+                HorizontalDivider(color = palette.divider)
                 SettingsActionRow(
                     icon = Icons.Rounded.RestartAlt,
                     title = "Reset Settings to Defaults",
@@ -560,6 +594,99 @@ fun SettingsScreen(
 
             Spacer(Modifier.height(16.dp))
         }
+    }
+
+    exportedJsonPreview?.let { jsonText ->
+        AlertDialog(
+            onDismissRequest = { exportedJsonPreview = null },
+            containerColor = palette.sidebarBg,
+            title = { Text("Exported Settings JSON", color = palette.textPrimary) },
+            text = {
+                Column {
+                    Text(
+                        "Copied to clipboard. Auth tokens and saved accounts are never included.",
+                        color = palette.textSecondary,
+                        fontSize = 12.sp
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = jsonText,
+                        onValueChange = {},
+                        readOnly = true,
+                        maxLines = 8,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(jsonText))
+                        exportedJsonPreview = null
+                        feedbackBanner = "Copied settings JSON"
+                    }
+                ) {
+                    Text("Copy Again", color = palette.blurple)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { exportedJsonPreview = null }) { Text("Done") }
+            }
+        )
+    }
+
+    if (showImportDialog) {
+        AlertDialog(
+            onDismissRequest = { showImportDialog = false },
+            containerColor = palette.sidebarBg,
+            title = { Text("Import Settings JSON", color = palette.textPrimary) },
+            text = {
+                Column {
+                    Text(
+                        "Paste an exported RustCord settings JSON below:",
+                        color = palette.textSecondary,
+                        fontSize = 12.sp
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = importJsonInput,
+                        onValueChange = { importJsonInput = it },
+                        placeholder = { Text("{"app": "RustCord-Android", ...}", color = palette.textMuted) },
+                        maxLines = 8,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    TextButton(
+                        onClick = {
+                            clipboard.getText()?.text?.let { importJsonInput = it }
+                        }
+                    ) {
+                        Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Paste from Clipboard", color = palette.blurple)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.importSettingsJson(importJsonInput)
+                            .onSuccess { count ->
+                                showImportDialog = false
+                                feedbackBanner = "Imported $count setting(s) successfully"
+                            }
+                            .onFailure { err ->
+                                feedbackBanner = "Import failed: ${err.message ?: "Invalid JSON"}"
+                            }
+                    }
+                ) {
+                    Text("Import", color = palette.blurple)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showImportDialog = false }) { Text("Cancel") }
+            }
+        )
     }
 
     if (showResetConfirm) {

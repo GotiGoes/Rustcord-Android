@@ -52,6 +52,8 @@ object RustCordBridge {
     @JvmStatic private external fun nativeCreateThread(channelId: String, name: String, messageId: String, initialContent: String): String
     @JvmStatic private external fun nativeVotePoll(channelId: String, messageId: String, answerIdsCsv: String): String
     @JvmStatic private external fun nativeForwardMessage(targetChannelId: String, sourceChannelId: String, sourceMessageId: String): String
+    @JvmStatic private external fun nativeGetUserProfile(userId: String, guildId: String): String
+    @JvmStatic private external fun nativeGetGuildRoles(guildId: String): String
 
     private fun unwrapObject(raw: String): Result<JSONObject> = runCatching {
         val obj = JSONObject(raw)
@@ -236,4 +238,18 @@ object RustCordBridge {
             DiscordParsers.parseMessage(it)
         }
     }
+
+    suspend fun getUserProfile(userId: String, guildId: String? = null): Result<DiscordUserProfile> =
+        withContext(Dispatchers.IO) {
+            unwrapObject(nativeGetUserProfile(userId, guildId.orEmpty())).map {
+                DiscordParsers.parseUserProfile(it)
+            }
+        }
+
+    suspend fun getGuildRoles(guildId: String): Result<List<DiscordRole>> =
+        withContext(Dispatchers.IO) {
+            unwrapArray(nativeGetGuildRoles(guildId)).map {
+                DiscordParsers.parseRoles(it)
+            }
+        }
 }
