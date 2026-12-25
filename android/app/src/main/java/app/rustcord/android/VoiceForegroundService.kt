@@ -26,6 +26,8 @@ class VoiceForegroundService : Service() {
         private const val EXTRA_CHANNEL_NAME = "extra_channel_name"
         private const val EXTRA_GUILD_NAME = "extra_guild_name"
         private const val EXTRA_MUTED = "extra_muted"
+        private const val EXTRA_MEDIA_PROJECTION = "extra_media_projection"
+        private const val EXTRA_CAMERA = "extra_camera"
 
         const val ACTION_START = "app.rustcord.android.action.VOICE_START"
         const val ACTION_UPDATE = "app.rustcord.android.action.VOICE_UPDATE"
@@ -63,13 +65,22 @@ class VoiceForegroundService : Service() {
             }
         }
 
-        fun startOrUpdate(context: Context, channelName: String, guildName: String?, muted: Boolean) {
+        fun startOrUpdate(
+            context: Context,
+            channelName: String,
+            guildName: String?,
+            muted: Boolean,
+            mediaProjection: Boolean = false,
+            camera: Boolean = false
+        ) {
             runCatching {
                 val intent = Intent(context, VoiceForegroundService::class.java).apply {
                     action = ACTION_START
                     putExtra(EXTRA_CHANNEL_NAME, channelName)
                     putExtra(EXTRA_GUILD_NAME, guildName.orEmpty())
                     putExtra(EXTRA_MUTED, muted)
+                    putExtra(EXTRA_MEDIA_PROJECTION, mediaProjection)
+                    putExtra(EXTRA_CAMERA, camera)
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     context.startForegroundService(intent)
@@ -114,17 +125,25 @@ class VoiceForegroundService : Service() {
         val chName = intent?.getStringExtra(EXTRA_CHANNEL_NAME).orEmpty().ifBlank { "Voice" }
         val guildName = intent?.getStringExtra(EXTRA_GUILD_NAME).orEmpty()
         val muted = intent?.getBooleanExtra(EXTRA_MUTED, false) ?: false
+        val wantsProjection = intent?.getBooleanExtra(EXTRA_MEDIA_PROJECTION, false) ?: false
+        val wantsCamera = intent?.getBooleanExtra(EXTRA_CAMERA, false) ?: false
 
         ensureNotificationChannel()
         val notification = buildNotification(chName, guildName, muted)
         runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                ServiceCompat.startForeground(
-                    this,
-                    NOTIF_ID,
-                    notification,
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                var fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                )
+                } else {
+                    0
+                }
+                if (wantsProjection) {
+                    fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                }
+                if (wantsCamera && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+                }
+                ServiceCompat.startForeground(this, NOTIF_ID, notification, fgsType)
             } else {
                 startForeground(NOTIF_ID, notification)
             }

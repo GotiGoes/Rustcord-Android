@@ -5,7 +5,7 @@ use chacha20poly1305::{
     aead::{Aead, Payload},
     KeyInit, XChaCha20Poly1305, XNonce,
 };
-use davey::{DaveSession, MediaType, ProposalsOperationType, SigningKeyPair};
+use davey::{Codec, DaveSession, MediaType, ProposalsOperationType, SigningKeyPair};
 use openmls::prelude::{
     tls_codec::{DeserializeBytes, VLBytes},
     ContentType, MlsMessageBodyIn, MlsMessageIn, Proposal, ProposalOrRefType, Sender,
@@ -19,6 +19,8 @@ pub const MAX_PACKET: usize = 4096;
 pub const MAX_SIGNAL: usize = 64 * 1024;
 pub const MAX_PARTICIPANTS: usize = 128;
 pub const OPUS_PAYLOAD_TYPE: u8 = 120;
+pub const H264_PAYLOAD_TYPE: u8 = 101;
+pub const H264_RTX_PAYLOAD_TYPE: u8 = 102;
 pub const OPUS_SILENCE: [u8; 3] = [0xF8, 0xFF, 0xFE];
 
 pub struct RtpPacket {
@@ -26,6 +28,7 @@ pub struct RtpPacket {
     pub sequence: u16,
     pub timestamp: u32,
     pub payload_type: u8,
+    pub marker: bool,
     pub payload: Vec<u8>,
 }
 
@@ -72,8 +75,9 @@ impl RtpTransport {
         if packet.len() < 32 || packet.len() > MAX_PACKET || (packet[0] >> 6) != 2 {
             return None;
         }
+        let marker = (packet[1] & 0x80) != 0;
         let payload_type = packet[1] & 0x7f;
-        if payload_type != OPUS_PAYLOAD_TYPE {
+        if payload_type != OPUS_PAYLOAD_TYPE && payload_type != H264_PAYLOAD_TYPE {
             return None;
         }
         let csrc_end = 12 + usize::from(packet[0] & 0x0f) * 4;
@@ -117,6 +121,7 @@ impl RtpTransport {
             sequence: u16::from_be_bytes([packet[2], packet[3]]),
             timestamp: u32::from_be_bytes([packet[4], packet[5], packet[6], packet[7]]),
             payload_type,
+            marker,
             payload: frame,
         })
     }
@@ -126,6 +131,16 @@ pub fn rtp_header(sequence: u16, timestamp: u32, ssrc: u32) -> [u8; 12] {
     let mut header = [0u8; 12];
     header[0] = 0x80;
     header[1] = OPUS_PAYLOAD_TYPE;
+    header[2..4].copy_from_slice(&sequence.to_be_bytes());
+    header[4..8].copy_from_slice(&timestamp.to_be_bytes());
+    header[8..12].copy_from_slice(&ssrc.to_be_bytes());
+    header
+}
+
+pub fn rtp_header_video(sequence: u16, timestamp: u32, ssrc: u32, marker: bool) -> [u8; 12] {
+    let mut header = [0u8; 12];
+    header[0] = 0x80;
+    header[1] = H264_PAYLOAD_TYPE | if marker { 0x80 } else { 0x00 };
     header[2..4].copy_from_slice(&sequence.to_be_bytes());
     header[4..8].copy_from_slice(&timestamp.to_be_bytes());
     header[8..12].copy_from_slice(&ssrc.to_be_bytes());
@@ -223,6 +238,24 @@ impl DaveManager {
             return Some(data.to_vec());
         }
         self.session.decrypt(user, MediaType::AUDIO, data).ok()
+    }
+
+    pub fn encrypt_video_h264(&mut self, frame: &[u8]) -> Result<Vec<u8>, &'static str> {
+        if self.transport_only {
+            return Ok(frame.to_vec());
+        }
+        Ok(self
+            .session
+            .encrypt(MediaType::VIDEO, Codec::H264, frame)
+            .map_err(|_| "DAVE H264 video encryption failed")?
+            .into_owned())
+    }
+
+    pub fn decrypt_video(&mut self, user: u64, data: &[u8]) -> Option<Vec<u8>> {
+        if self.transport_only {
+            return Some(data.to_vec());
+        }
+        self.session.decrypt(user, MediaType::VIDEO, data).ok()
     }
 
     pub fn set_external_sender(&mut self, data: &[u8]) -> Result<(), &'static str> {

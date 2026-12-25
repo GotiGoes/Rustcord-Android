@@ -3,7 +3,8 @@
 use crate::gateway::push_event;
 use crate::model::UiGatewayEvent;
 use crate::voice_crypto::{
-    rtp_header, DaveManager, RtpTransport, MAX_PACKET, MODE_AEAD_XCHACHA20, OPUS_SILENCE,
+    rtp_header, rtp_header_video, DaveManager, RtpTransport, H264_PAYLOAD_TYPE,
+    H264_RTX_PAYLOAD_TYPE, MAX_PACKET, MODE_AEAD_XCHACHA20, OPUS_PAYLOAD_TYPE, OPUS_SILENCE,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -17,9 +18,13 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 use zeroize::Zeroizing;
 
 const MAX_INBOUND_AUDIO_PACKETS: usize = 128;
+const MAX_INBOUND_VIDEO_FRAMES: usize = 90;
+const MAX_RTP_VIDEO_PAYLOAD: usize = 1140;
 
 pub enum VoiceCmd {
     SendOpus(Vec<u8>),
+    SendVideoH264(Vec<u8>),
+    SetVideo { active: bool },
     SetMuteDeaf { self_mute: bool, self_deaf: bool },
     Shutdown,
 }
@@ -29,6 +34,7 @@ pub struct VoiceAudioHub {
     pub active_gen: AtomicU64,
     pub outbound_tx: Mutex<Option<mpsc::UnboundedSender<VoiceCmd>>>,
     pub inbound_rx: Mutex<VecDeque<(u32, Vec<u8>)>>,
+    pub inbound_video_rx: Mutex<VecDeque<(u32, Vec<u8>)>>,
 }
 
 impl VoiceAudioHub {
@@ -38,6 +44,48 @@ impl VoiceAudioHub {
                 let _ = tx.send(VoiceCmd::SendOpus(opus));
             }
         }
+    }
+
+    pub fn send_video_h264(&self, frame: Vec<u8>) {
+        if let Ok(guard) = self.outbound_tx.lock() {
+            if let Some(ref tx) = *guard {
+                let _ = tx.send(VoiceCmd::SendVideoH264(frame));
+            }
+        }
+    }
+
+    pub fn set_video(&self, active: bool) {
+        if let Ok(guard) = self.outbound_tx.lock() {
+            if let Some(ref tx) = *guard {
+                let _ = tx.send(VoiceCmd::SetVideo { active });
+            }
+        }
+    }
+
+    pub fn push_inbound_video(&self, ssrc: u32, frame: Vec<u8>) {
+        if let Ok(mut q) = self.inbound_video_rx.lock() {
+            if q.len() >= MAX_INBOUND_VIDEO_FRAMES {
+                q.pop_front();
+            }
+            q.push_back((ssrc, frame));
+        }
+    }
+
+    /// Drain queued inbound H.264 Annex-B video frames into binary format:
+    /// repeated `[4-byte BE ssrc][4-byte BE len][len bytes h264_annexb]`.
+    pub fn drain_inbound_video_packed(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        if let Ok(mut q) = self.inbound_video_rx.lock() {
+            while let Some((ssrc, frame)) = q.pop_front() {
+                if frame.is_empty() || frame.len() > 2 * 1024 * 1024 {
+                    continue;
+                }
+                out.extend_from_slice(&ssrc.to_be_bytes());
+                out.extend_from_slice(&(frame.len() as u32).to_be_bytes());
+                out.extend_from_slice(&frame);
+            }
+        }
+        out
     }
 
     pub fn set_mute_deaf(&self, self_mute: bool, self_deaf: bool) {
@@ -80,6 +128,9 @@ impl VoiceAudioHub {
     pub fn clear_inbound(&self) {
         if let Ok(mut q) = self.inbound_rx.lock() {
             q.clear();
+        }
+        if let Ok(mut vq) = self.inbound_video_rx.lock() {
+            vq.clear();
         }
     }
 }
@@ -228,7 +279,12 @@ pub fn spawn_voice_session(
         let mut my_ssrc: u32 = 0;
         let mut rtp_seq: u16 = 1;
         let mut rtp_ts: u32 = 0;
+        let mut video_seq: u16 = 1;
+        let mut video_ts: u32 = 0;
+        let mut video_active: bool = false;
         let mut ssrc_to_user: HashMap<u32, u64> = HashMap::new();
+        let mut video_ssrc_to_user: HashMap<u32, u64> = HashMap::new();
+        let mut video_reasm: HashMap<u32, Vec<u8>> = HashMap::new();
 
         let mut self_mute = info.self_mute;
         let mut self_deaf = info.self_deaf;
@@ -375,13 +431,33 @@ pub fn spawn_voice_session(
                         if !self_deaf && dave.ready {
                             if let Some(ref crypto) = transport {
                                 if let Some(rtp) = crypto.open(&recv_buf[..n]) {
-                                    if rtp.ssrc != my_ssrc {
-                                        if let Some(&uid) = ssrc_to_user.get(&rtp.ssrc) {
-                                            if dave.contains(uid) {
-                                                if let Some(opus) = dave.decrypt_audio(uid, &rtp.payload) {
-                                                    rx_packets = rx_packets.wrapping_add(1);
-                                                    audio_hub.push_inbound(rtp.ssrc, opus);
+                                    if rtp.payload_type == OPUS_PAYLOAD_TYPE {
+                                        if rtp.ssrc != my_ssrc {
+                                            if let Some(&uid) = ssrc_to_user.get(&rtp.ssrc) {
+                                                if dave.contains(uid) {
+                                                    if let Some(opus) = dave.decrypt_audio(uid, &rtp.payload) {
+                                                        rx_packets = rx_packets.wrapping_add(1);
+                                                        audio_hub.push_inbound(rtp.ssrc, opus);
+                                                    }
                                                 }
+                                            }
+                                        }
+                                    } else if rtp.payload_type == H264_PAYLOAD_TYPE {
+                                        let my_video_ssrc = my_ssrc.wrapping_add(1);
+                                        if rtp.ssrc != my_video_ssrc {
+                                            if let Some(nal) = reassemble_h264_rtp(&mut video_reasm, rtp.ssrc, &rtp.payload) {
+                                                let uid_opt = video_ssrc_to_user
+                                                    .get(&rtp.ssrc)
+                                                    .or_else(|| ssrc_to_user.get(&rtp.ssrc))
+                                                    .copied();
+                                                let decoded_frame = match uid_opt {
+                                                    Some(uid) if dave.contains(uid) => {
+                                                        dave.decrypt_video(uid, &nal).unwrap_or(nal)
+                                                    }
+                                                    _ => nal,
+                                                };
+                                                rx_packets = rx_packets.wrapping_add(1);
+                                                audio_hub.push_inbound_video(rtp.ssrc, decoded_frame);
                                             }
                                         }
                                     }
@@ -435,6 +511,59 @@ pub fn spawn_voice_session(
                                 rtp_seq = rtp_seq.wrapping_add(1);
                                 rtp_ts = rtp_ts.wrapping_add(960);
                                 if let Ok(pkt) = crypto.seal(&hdr, &enc_opus) {
+                                    if sock.send(&pkt).await.is_ok() {
+                                        tx_packets = tx_packets.wrapping_add(1);
+                                    }
+                                }
+                            }
+                        }
+                        Some(VoiceCmd::SetVideo { active }) => {
+                            video_active = active;
+                            if my_ssrc != 0 {
+                                let v_ssrc = if active { my_ssrc.wrapping_add(1) } else { 0 };
+                                let rtx_ssrc = if active { my_ssrc.wrapping_add(2) } else { 0 };
+                                let op12 = json!({
+                                    "op": 12,
+                                    "d": {
+                                        "audio_ssrc": my_ssrc,
+                                        "video_ssrc": v_ssrc,
+                                        "rtx_ssrc": rtx_ssrc,
+                                        "streams": if active {
+                                            json!([{
+                                                "type": "video",
+                                                "rid": "100",
+                                                "ssrc": v_ssrc,
+                                                "rtx_ssrc": rtx_ssrc,
+                                                "active": true,
+                                                "quality": 100,
+                                                "max_bitrate": 2500000,
+                                                "max_framerate": 30
+                                            }])
+                                        } else {
+                                            json!([])
+                                        }
+                                    }
+                                });
+                                let _ = sink.send(WsMessage::Text(op12.to_string())).await;
+                            }
+                        }
+                        Some(VoiceCmd::SendVideoH264(frame)) => {
+                            if !video_active || frame.is_empty() || my_ssrc == 0 || !dave.can_send() {
+                                continue;
+                            }
+                            let (Some(ref sock), Some(ref mut crypto)) = (&udp_socket, &mut transport) else {
+                                continue;
+                            };
+                            let v_ssrc = my_ssrc.wrapping_add(1);
+                            let payload_to_send = dave.encrypt_video_h264(&frame).unwrap_or(frame);
+                            let rtp_chunks = packetize_h264_rfc6184(&payload_to_send, MAX_RTP_VIDEO_PAYLOAD);
+                            let total = rtp_chunks.len();
+                            video_ts = video_ts.wrapping_add(3000);
+                            for (idx, chunk) in rtp_chunks.into_iter().enumerate() {
+                                let marker = idx + 1 == total;
+                                let hdr = rtp_header_video(video_seq, video_ts, v_ssrc, marker);
+                                video_seq = video_seq.wrapping_add(1);
+                                if let Ok(pkt) = crypto.seal(&hdr, &chunk) {
                                     if sock.send(&pkt).await.is_ok() {
                                         tx_packets = tx_packets.wrapping_add(1);
                                     }
@@ -621,6 +750,15 @@ pub fn spawn_voice_session(
                                                             "type": "audio",
                                                             "priority": 1000,
                                                             "payload_type": 120
+                                                        },
+                                                        {
+                                                            "name": "H264",
+                                                            "type": "video",
+                                                            "priority": 1000,
+                                                            "payload_type": H264_PAYLOAD_TYPE,
+                                                            "rtx_payload_type": H264_RTX_PAYLOAD_TYPE,
+                                                            "encode": true,
+                                                            "decode": true
                                                         }
                                                     ]
                                                 }
@@ -698,6 +836,19 @@ pub fn spawn_voice_session(
                                                 emit_voice_error(&event_queue, e);
                                                 had_error = true;
                                                 break;
+                                            }
+                                        }
+                                    }
+                                }
+                                // Op 12: Video -> map remote video_ssrc -> user_id
+                                12 => {
+                                    if let (Some(uid_str), Some(vssrc)) = (
+                                        v.pointer("/d/user_id").and_then(|u| u.as_str()),
+                                        v.pointer("/d/video_ssrc").and_then(|s| s.as_u64()),
+                                    ) {
+                                        if let Ok(uid_u64) = uid_str.parse::<u64>() {
+                                            if vssrc != 0 {
+                                                video_ssrc_to_user.insert(vssrc as u32, uid_u64);
                                             }
                                         }
                                     }
@@ -860,4 +1011,110 @@ async fn discover_udp_address(
         return Err("UDP discovery returned port 0".to_string());
     }
     Ok((sock, ext_ip, ext_port))
+}
+
+/// Splits Annex-B H.264 stream into NAL units and packetizes per RFC 6184 (Single NAL + FU-A).
+fn packetize_h264_rfc6184(annex_b: &[u8], max_payload: usize) -> Vec<Vec<u8>> {
+    let mut nals: Vec<&[u8]> = Vec::new();
+    let mut i = 0usize;
+    let len = annex_b.len();
+    let mut nal_start: Option<usize> = None;
+
+    while i < len {
+        let sc_len = if i + 4 <= len && annex_b[i..i + 4] == [0, 0, 0, 1] {
+            4
+        } else if i + 3 <= len && annex_b[i..i + 3] == [0, 0, 1] {
+            3
+        } else {
+            0
+        };
+        if sc_len > 0 {
+            if let Some(s) = nal_start {
+                if i > s {
+                    nals.push(&annex_b[s..i]);
+                }
+            }
+            i += sc_len;
+            nal_start = Some(i);
+        } else {
+            i += 1;
+        }
+    }
+    if let Some(s) = nal_start {
+        if len > s {
+            nals.push(&annex_b[s..len]);
+        }
+    }
+    if nals.is_empty() && !annex_b.is_empty() {
+        nals.push(annex_b);
+    }
+
+    let mut out = Vec::new();
+    for nal in nals {
+        if nal.is_empty() {
+            continue;
+        }
+        if nal.len() <= max_payload {
+            out.push(nal.to_vec());
+        } else {
+            let nal_hdr = nal[0];
+            let fu_indicator = (nal_hdr & 0xE0) | 28;
+            let nal_type = nal_hdr & 0x1F;
+            let body = &nal[1..];
+            let chunk_cap = max_payload.saturating_sub(2).max(64);
+            let total_chunks = (body.len() + chunk_cap - 1) / chunk_cap;
+            for (c_idx, chunk) in body.chunks(chunk_cap).enumerate() {
+                let mut fu_hdr = nal_type;
+                if c_idx == 0 {
+                    fu_hdr |= 0x80;
+                }
+                if c_idx + 1 == total_chunks {
+                    fu_hdr |= 0x40;
+                }
+                let mut pkt = Vec::with_capacity(2 + chunk.len());
+                pkt.push(fu_indicator);
+                pkt.push(fu_hdr);
+                pkt.extend_from_slice(chunk);
+                out.push(pkt);
+            }
+        }
+    }
+    out
+}
+
+/// Reassembles RFC 6184 Single NAL and FU-A packets into Annex-B (`00 00 00 01 ...`) NAL frames.
+fn reassemble_h264_rtp(
+    buffers: &mut HashMap<u32, Vec<u8>>,
+    ssrc: u32,
+    payload: &[u8],
+) -> Option<Vec<u8>> {
+    if payload.is_empty() {
+        return None;
+    }
+    let nal_type = payload[0] & 0x1F;
+    if nal_type >= 1 && nal_type <= 23 {
+        let mut out = Vec::with_capacity(4 + payload.len());
+        out.extend_from_slice(&[0, 0, 0, 1]);
+        out.extend_from_slice(payload);
+        return Some(out);
+    }
+    if nal_type == 28 && payload.len() >= 2 {
+        let fu_indicator = payload[0];
+        let fu_header = payload[1];
+        let start = (fu_header & 0x80) != 0;
+        let end = (fu_header & 0x40) != 0;
+        let orig_nal_hdr = (fu_indicator & 0xE0) | (fu_header & 0x1F);
+        let entry = buffers.entry(ssrc).or_default();
+        if start {
+            entry.clear();
+            entry.extend_from_slice(&[0, 0, 0, 1, orig_nal_hdr]);
+        }
+        if !entry.is_empty() && entry.len() < 1024 * 1024 {
+            entry.extend_from_slice(&payload[2..]);
+        }
+        if end && !entry.is_empty() {
+            return Some(std::mem::take(entry));
+        }
+    }
+    None
 }

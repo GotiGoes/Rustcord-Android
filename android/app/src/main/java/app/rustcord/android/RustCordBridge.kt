@@ -62,6 +62,11 @@ object RustCordBridge {
         replyToId: String
     ): String
     @JvmStatic private external fun nativeGetGuildCommands(guildId: String): String
+    @JvmStatic private external fun nativeSetVoiceVideo(selfMute: Boolean, selfDeaf: Boolean, selfVideo: Boolean)
+    @JvmStatic private external fun nativeStartScreenShare(guildId: String, channelId: String)
+    @JvmStatic private external fun nativeStopScreenShare(streamKey: String)
+    @JvmStatic private external fun nativeSendVideoH264(frameBytes: ByteArray)
+    @JvmStatic private external fun nativePollVideoFrames(): ByteArray
 
     private fun unwrapObject(raw: String): Result<JSONObject> = runCatching {
         val obj = JSONObject(raw)
@@ -285,4 +290,22 @@ object RustCordBridge {
                 DiscordParsers.parseGuildCommands(it)
             }
         }
+
+    fun setVoiceVideo(selfMute: Boolean, selfDeaf: Boolean, selfVideo: Boolean) {
+        nativeSetVoiceVideo(selfMute, selfDeaf, selfVideo)
+    }
+
+    fun startScreenShare(guildId: String, channelId: String) {
+        nativeStartScreenShare(guildId, channelId)
+    }
+
+    fun stopScreenShare(streamKey: String) {
+        nativeStopScreenShare(streamKey)
+    }
+
+    fun sendVideoH264(frameBytes: ByteArray) {
+        if (frameBytes.isNotEmpty()) nativeSendVideoH264(frameBytes)
+    }
+
+    fun pollVideoFrames(): ByteArray = nativePollVideoFrames()
 }

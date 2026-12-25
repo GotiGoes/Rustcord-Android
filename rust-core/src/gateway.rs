@@ -25,6 +25,14 @@ pub enum GatewayCmd {
         channel_id: Option<String>,
         self_mute: bool,
         self_deaf: bool,
+        self_video: bool,
+    },
+    StreamCreate {
+        guild_id: String,
+        channel_id: String,
+    },
+    StreamDelete {
+        stream_key: String,
     },
     Shutdown,
 }
@@ -36,6 +44,7 @@ struct PendingVoice {
     desired_channel_id: Option<String>,
     self_mute: bool,
     self_deaf: bool,
+    self_video: bool,
     guild_id: Option<String>,
     channel_id: Option<String>,
     session_id: Option<String>,
@@ -64,6 +73,7 @@ impl PendingVoice {
         self.channel_id = None;
         self.self_mute = false;
         self.self_deaf = false;
+        self.self_video = false;
     }
 }
 
@@ -307,7 +317,7 @@ async fn run_session(
                         let _ = sink.send(WsMessage::Close(None)).await;
                         return SessionOutcome::Shutdown;
                     }
-                    Some(GatewayCmd::VoiceStateUpdate { guild_id, channel_id, self_mute, self_deaf }) => {
+                    Some(GatewayCmd::VoiceStateUpdate { guild_id, channel_id, self_mute, self_deaf, self_video }) => {
                         if channel_id.is_none() {
                             pending_voice.clear_all();
                         } else {
@@ -320,6 +330,7 @@ async fn run_session(
                                     self_mute,
                                     self_deaf,
                                 });
+                                let _ = vtx.send(VoiceCmd::SetVideo { active: self_video });
                             }
                             pending_voice.desired_guild_id = guild_id.clone();
                             pending_voice.desired_channel_id = channel_id.clone();
@@ -327,6 +338,7 @@ async fn run_session(
                             pending_voice.channel_id = channel_id.clone();
                             pending_voice.self_mute = self_mute;
                             pending_voice.self_deaf = self_deaf;
+                            pending_voice.self_video = self_video;
                         }
                         let payload = json!({
                             "op": 4,
@@ -334,7 +346,35 @@ async fn run_session(
                                 "guild_id": guild_id,
                                 "channel_id": channel_id,
                                 "self_mute": self_mute,
-                                "self_deaf": self_deaf
+                                "self_deaf": self_deaf,
+                                "self_video": self_video
+                            }
+                        });
+                        let _ = sink.send(WsMessage::Text(payload.to_string())).await;
+                    }
+                    Some(GatewayCmd::StreamCreate { guild_id, channel_id }) => {
+                        if let Some(ref vtx) = pending_voice.voice_tx {
+                            let _ = vtx.send(VoiceCmd::SetVideo { active: true });
+                        }
+                        let payload = json!({
+                            "op": 18,
+                            "d": {
+                                "type": "guild",
+                                "guild_id": guild_id,
+                                "channel_id": channel_id,
+                                "preferred_region": Value::Null
+                            }
+                        });
+                        let _ = sink.send(WsMessage::Text(payload.to_string())).await;
+                    }
+                    Some(GatewayCmd::StreamDelete { stream_key }) => {
+                        if let Some(ref vtx) = pending_voice.voice_tx {
+                            let _ = vtx.send(VoiceCmd::SetVideo { active: pending_voice.self_video });
+                        }
+                        let payload = json!({
+                            "op": 19,
+                            "d": {
+                                "stream_key": stream_key
                             }
                         });
                         let _ = sink.send(WsMessage::Text(payload.to_string())).await;
@@ -564,7 +604,7 @@ async fn run_session(
                                 push_event(event_queue, "VOICE_STATE_UPDATE", data);
                             }
                             "STREAM_CREATE" | "STREAM_DELETE" | "STREAM_SERVER_UPDATE" => {
-                                push_event(event_queue, event_name, data);
+                                push_event(event_queue, &t_name, data);
                             }
                             "VOICE_SERVER_UPDATE" => {
                                 pending_voice.token = data.get("token").and_then(|s| s.as_str()).map(|s| s.to_string());

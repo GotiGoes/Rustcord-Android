@@ -472,6 +472,7 @@ pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeJoinVoice(
                 channel_id: guard.voice_channel_id.clone(),
                 self_mute: self_mute != 0,
                 self_deaf: self_deaf != 0,
+                self_video: false,
             });
         }
     }
@@ -492,6 +493,7 @@ pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeLeaveVoice
                 channel_id: None,
                 self_mute: false,
                 self_deaf: false,
+                self_video: false,
             });
         }
     }
@@ -512,6 +514,7 @@ pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeUpdateVoic
                 channel_id: guard.voice_channel_id.clone(),
                 self_mute: self_mute != 0,
                 self_deaf: self_deaf != 0,
+                self_video: false,
             });
         }
     }
@@ -825,4 +828,93 @@ pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeGetGuildCo
         Err(e) => err_json(e),
     };
     to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeSetVoiceVideo(
+    _env: JNIEnv,
+    _class: JClass,
+    self_mute: jboolean,
+    self_deaf: jboolean,
+    self_video: jboolean,
+) {
+    if let Ok(guard) = core_state().lock() {
+        let active = self_video != 0;
+        guard.voice_audio.set_video(active);
+        if let Some(ref tx) = guard.gateway_tx {
+            let _ = tx.send(GatewayCmd::VoiceStateUpdate {
+                guild_id: guard.voice_guild_id.clone(),
+                channel_id: guard.voice_channel_id.clone(),
+                self_mute: self_mute != 0,
+                self_deaf: self_deaf != 0,
+                self_video: active,
+            });
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeStartScreenShare(
+    mut env: JNIEnv,
+    _class: JClass,
+    guild_id: JString,
+    channel_id: JString,
+) {
+    let gid = get_string(&mut env, guild_id);
+    let cid = get_string(&mut env, channel_id);
+    if let Ok(guard) = core_state().lock() {
+        guard.voice_audio.set_video(true);
+        if let Some(ref tx) = guard.gateway_tx {
+            let _ = tx.send(GatewayCmd::StreamCreate {
+                guild_id: gid,
+                channel_id: cid,
+            });
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeStopScreenShare(
+    mut env: JNIEnv,
+    _class: JClass,
+    stream_key: JString,
+) {
+    let sk = get_string(&mut env, stream_key);
+    if let Ok(guard) = core_state().lock() {
+        guard.voice_audio.set_video(false);
+        if let Some(ref tx) = guard.gateway_tx {
+            let _ = tx.send(GatewayCmd::StreamDelete { stream_key: sk });
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeSendVideoH264(
+    env: JNIEnv,
+    _class: JClass,
+    frame_bytes: jbyteArray,
+) {
+    if frame_bytes.is_null() {
+        return;
+    }
+    let jarr = unsafe { JByteArray::from_raw(frame_bytes) };
+    if let Ok(bytes) = env.convert_byte_array(jarr) {
+        if let Ok(guard) = core_state().lock() {
+            guard.voice_audio.send_video_h264(bytes);
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativePollVideoFrames(
+    env: JNIEnv,
+    _class: JClass,
+) -> jbyteArray {
+    let packed = core_state()
+        .lock()
+        .map(|g| g.voice_audio.drain_inbound_video_packed())
+        .unwrap_or_default();
+    env.byte_array_from_slice(&packed)
+        .map(|arr| arr.into_raw())
+        .unwrap_or(std::ptr::null_mut())
 }

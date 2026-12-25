@@ -1,6 +1,8 @@
 package app.rustcord.android
 
 import android.app.Application
+import android.content.Intent
+import android.view.Surface
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -107,6 +109,12 @@ data class RustCordUiState(
     val voicePingMs: Int = -1,
     val voiceTxPackets: Long = 0L,
     val voiceRxPackets: Long = 0L,
+    val voiceCameraEnabled: Boolean = false,
+    val voiceUseFrontCamera: Boolean = true,
+    val voiceScreenShareEnabled: Boolean = false,
+    val voiceVideoQuality: VideoQualityPreset = VideoQualityPreset.HD_720P,
+    val voiceVideoTxFrames: Long = 0L,
+    val voiceActiveStreamKey: String? = null,
     val voiceParticipants: Map<String, List<VoiceParticipant>> = emptyMap(),
     val showVoiceSheet: Boolean = false,
     val showMembersSheet: Boolean = false,
@@ -130,6 +138,11 @@ data class RustCordUiState(
 class RustCordViewModel(application: Application) : AndroidViewModel(application) {
     private val storage = TokenStorage(application)
     private val voiceAudioEngine = VoiceAudioEngine(application) { err -> reportError(err) }
+    private val videoStreamEngine = VideoStreamEngine(
+        context = application,
+        onStats = { frames -> _state.update { it.copy(voiceVideoTxFrames = frames) } },
+        onError = { err -> reportError(err) }
+    )
     private val _state = MutableStateFlow(
         RustCordUiState(
             hasSavedToken = storage.loadToken() != null,
@@ -583,7 +596,124 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         RustCordBridge.joinVoice(gid, channel.id, mute, deaf)
     }
 
+    fun attachCameraPreviewSurface(surface: Surface?) {
+        videoStreamEngine.setPreviewSurface(surface)
+    }
+
+    fun setVoiceVideoQuality(preset: VideoQualityPreset) {
+        _state.update { it.copy(voiceVideoQuality = preset) }
+        if (_state.value.voiceCameraEnabled) {
+            videoStreamEngine.startCamera(_state.value.voiceUseFrontCamera, preset)
+        }
+    }
+
+    fun toggleVoiceCamera() {
+        val cur = _state.value
+        val ch = cur.activeVoiceChannel ?: return
+        val next = !cur.voiceCameraEnabled
+        if (next) {
+            if (cur.voiceScreenShareEnabled) {
+                stopScreenShare()
+            }
+            VoiceForegroundService.startOrUpdate(
+                context = getApplication(),
+                channelName = ch.displayName,
+                guildName = cur.activeVoiceGuildName,
+                muted = cur.voiceSelfMute,
+                camera = true
+            )
+            val started = videoStreamEngine.startCamera(cur.voiceUseFrontCamera, cur.voiceVideoQuality)
+            if (started) {
+                RustCordBridge.setVoiceVideo(cur.voiceSelfMute, cur.voiceSelfDeaf, true)
+                _state.update { it.copy(voiceCameraEnabled = true, voiceVideoTxFrames = 0L) }
+            }
+        } else {
+            videoStreamEngine.stop()
+            RustCordBridge.setVoiceVideo(cur.voiceSelfMute, cur.voiceSelfDeaf, false)
+            VoiceForegroundService.startOrUpdate(
+                context = getApplication(),
+                channelName = ch.displayName,
+                guildName = cur.activeVoiceGuildName,
+                muted = cur.voiceSelfMute
+            )
+            _state.update { it.copy(voiceCameraEnabled = false, voiceVideoTxFrames = 0L) }
+        }
+    }
+
+    fun flipVoiceCamera() {
+        val cur = _state.value
+        val nextFront = !cur.voiceUseFrontCamera
+        _state.update { it.copy(voiceUseFrontCamera = nextFront) }
+        if (cur.voiceCameraEnabled) {
+            videoStreamEngine.startCamera(nextFront, cur.voiceVideoQuality)
+        }
+    }
+
+    fun startScreenShare(resultCode: Int, resultData: Intent) {
+        val cur = _state.value
+        val ch = cur.activeVoiceChannel ?: return
+        val gid = ch.guildId ?: return
+        if (cur.voiceCameraEnabled) {
+            RustCordBridge.setVoiceVideo(cur.voiceSelfMute, cur.voiceSelfDeaf, false)
+        }
+        // Android 14 requires foreground service type mediaProjection BEFORE getMediaProjection()
+        VoiceForegroundService.startOrUpdate(
+            context = getApplication(),
+            channelName = ch.displayName,
+            guildName = cur.activeVoiceGuildName,
+            muted = cur.voiceSelfMute,
+            mediaProjection = true
+        )
+        viewModelScope.launch {
+            delay(180L)
+            val started = videoStreamEngine.startScreenShare(resultCode, resultData, _state.value.voiceVideoQuality)
+            if (started) {
+                val uid = _state.value.currentUser?.id.orEmpty()
+                val guessedKey = "guild:$gid:${ch.id}:$uid"
+                RustCordBridge.startScreenShare(gid, ch.id)
+                _state.update {
+                    it.copy(
+                        voiceCameraEnabled = false,
+                        voiceScreenShareEnabled = true,
+                        voiceActiveStreamKey = guessedKey,
+                        voiceVideoTxFrames = 0L
+                    )
+                }
+            }
+        }
+    }
+
+    fun stopScreenShare() {
+        val cur = _state.value
+        val ch = cur.activeVoiceChannel
+        val streamKey = cur.voiceActiveStreamKey
+        videoStreamEngine.stop()
+        if (!streamKey.isNullOrBlank()) {
+            RustCordBridge.stopScreenShare(streamKey)
+        }
+        if (ch != null) {
+            VoiceForegroundService.startOrUpdate(
+                context = getApplication(),
+                channelName = ch.displayName,
+                guildName = cur.activeVoiceGuildName,
+                muted = cur.voiceSelfMute
+            )
+        }
+        _state.update {
+            it.copy(
+                voiceScreenShareEnabled = false,
+                voiceActiveStreamKey = null,
+                voiceVideoTxFrames = 0L
+            )
+        }
+    }
+
     fun leaveVoiceChannel() {
+        val streamKey = _state.value.voiceActiveStreamKey
+        if (!streamKey.isNullOrBlank()) {
+            RustCordBridge.stopScreenShare(streamKey)
+        }
+        videoStreamEngine.stop()
         voiceAudioEngine.stop()
         VoiceForegroundService.stop(getApplication())
         RustCordBridge.leaveVoice()
@@ -597,6 +727,10 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                 voicePingMs = -1,
                 voiceTxPackets = 0L,
                 voiceRxPackets = 0L,
+                voiceCameraEnabled = false,
+                voiceScreenShareEnabled = false,
+                voiceActiveStreamKey = null,
+                voiceVideoTxFrames = 0L,
                 showVoiceSheet = false
             )
         }
@@ -1875,6 +2009,13 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
             }
+            "STREAM_CREATE" -> {
+                val sk = payload.optString("stream_key")
+                val myId = _state.value.currentUser?.id
+                if (sk.isNotBlank() && myId != null && sk.endsWith(":$myId")) {
+                    _state.update { it.copy(voiceActiveStreamKey = sk) }
+                }
+            }
             "VOICE_SPEAKING" -> {
                 val uid = payload.optString("user_id")
                 val ssrc = payload.optInt("ssrc", 0)
@@ -1985,6 +2126,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
 
     override fun onCleared() {
         super.onCleared()
+        videoStreamEngine.stop()
         voiceAudioEngine.stop()
         VoiceForegroundService.stop(getApplication())
         VoiceForegroundService.unregisterCallbacks(this)

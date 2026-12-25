@@ -4,7 +4,10 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
+import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import android.provider.OpenableColumns
@@ -198,6 +201,25 @@ fun MainScreen(
             viewModel.setVoiceOutputRoute(AudioOutputRoute.BLUETOOTH)
         } else {
             viewModel.reportError("Bluetooth permission is required to route voice to a Bluetooth headset.")
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.toggleVoiceCamera()
+        } else {
+            viewModel.reportError("Camera permission is required to stream video.")
+        }
+    }
+
+    val screenShareLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            viewModel.startScreenShare(result.resultCode, data)
         }
     }
 
@@ -1579,7 +1601,31 @@ fun MainScreen(
             onTogglePushToTalk = { viewModel.setVoicePushToTalk(it) },
             onPttPressedChange = { viewModel.setVoicePttPressed(it) },
             onSetUserVolume = { uid, gain -> viewModel.setVoiceUserVolume(uid, gain) },
-            onToggleUserLocalMute = { uid -> viewModel.toggleVoiceUserLocalMute(uid) }
+            onToggleUserLocalMute = { uid -> viewModel.toggleVoiceUserLocalMute(uid) },
+            onToggleCamera = {
+                if (state.voiceCameraEnabled) {
+                    viewModel.toggleVoiceCamera()
+                } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                    viewModel.toggleVoiceCamera()
+                } else {
+                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                }
+            },
+            onFlipCamera = { viewModel.flipVoiceCamera() },
+            onToggleScreenShare = {
+                if (state.voiceScreenShareEnabled) {
+                    viewModel.stopScreenShare()
+                } else {
+                    val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+                    if (mpm != null) {
+                        screenShareLauncher.launch(mpm.createScreenCaptureIntent())
+                    } else {
+                        viewModel.reportError("Screen sharing is unavailable on this device.")
+                    }
+                }
+            },
+            onSelectVideoQuality = { preset -> viewModel.setVoiceVideoQuality(preset) },
+            onAttachCameraPreview = { surface -> viewModel.attachCameraPreviewSurface(surface) }
         )
     }
 
