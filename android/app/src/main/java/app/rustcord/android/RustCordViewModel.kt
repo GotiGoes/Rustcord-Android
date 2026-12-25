@@ -1451,7 +1451,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         val trimmed = rawInput.trim()
         if (!trimmed.startsWith("/")) return false
         val ch = _state.value.selectedChannel ?: return false
-        val parts = trimmed.split(Regex("\s+"), limit = 2)
+        val parts = trimmed.split(Regex("\\s+"), limit = 2)
         val cmd = parts[0].lowercase()
         val arg = parts.getOrNull(1)?.trim().orEmpty()
 
@@ -1488,7 +1488,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                 true
             }
             "/status" -> {
-                val sParts = arg.split(Regex("\s+"), limit = 2)
+                val sParts = arg.split(Regex("\\s+"), limit = 2)
                 val statusKey = sParts.getOrNull(0)?.lowercase().orEmpty()
                 val customText = sParts.getOrNull(1).orEmpty()
                 if (statusKey in listOf("online", "idle", "dnd", "invisible")) {
@@ -1503,7 +1503,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                 if (arg.isBlank()) {
                     reportError("Usage: /thread <thread name>")
                 } else {
-                    createThread(ch.id, arg, null, null)
+                    createThread(ch, arg)
                     onHandled(ch.id)
                 }
                 true
