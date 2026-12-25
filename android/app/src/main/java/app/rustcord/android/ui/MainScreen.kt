@@ -36,48 +36,101 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import app.rustcord.android.*
 import coil.compose.AsyncImage
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainScreen(
     state: RustCordUiState,
-    viewModel: RustCordViewModel
+    viewModel: RustCordViewModel,
+    onOpenSettings: () -> Unit
 ) {
+    val palette = LocalRustCordPalette.current
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
 
+    val channelDrafts = remember { mutableStateMapOf<String, String>() }
     var composerText by remember { mutableStateOf("") }
     var showEmojiBar by remember { mutableStateOf(false) }
     var selectedMessageForMenu by remember { mutableStateOf<DiscordMessage?>(null) }
     var lightboxImageUrl by remember { mutableStateOf<String?>(null) }
-    var showSettingsDialog by remember { mutableStateOf(false) }
+    var activeVideo by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    LaunchedEffect(state.selectedChannel?.id) {
+        val cid = state.selectedChannel?.id
+        composerText = if (cid != null) channelDrafts[cid].orEmpty() else ""
+    }
 
     LaunchedEffect(state.editingMessage?.id) {
-        state.editingMessage?.let { composerText = it.content }
+        val editing = state.editingMessage
+        composerText = if (editing != null) {
+            editing.content
+        } else {
+            val cid = state.selectedChannel?.id
+            if (cid != null) channelDrafts[cid].orEmpty() else ""
+        }
     }
 
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
-        runCatching {
-            val cr = context.contentResolver
-            val mime = cr.getType(uri) ?: "application/octet-stream"
-            var fileName = "attachment"
-            cr.query(uri, null, null, null, null)?.use { cursor ->
-                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (cursor.moveToFirst() && nameIdx >= 0) {
-                    fileName = cursor.getString(nameIdx) ?: fileName
+        val captionToSend = composerText.trim()
+        scope.launch {
+            val maxBytes = 25L * 1024L * 1024L
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching {
+                    val cr = context.contentResolver
+                    val mime = cr.getType(uri) ?: "application/octet-stream"
+                    var fileName = "attachment"
+                    var reportedSize = -1L
+                    cr.query(uri, null, null, null, null)?.use { cursor ->
+                        val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                        if (cursor.moveToFirst()) {
+                            if (nameIdx >= 0) fileName = cursor.getString(nameIdx) ?: fileName
+                            if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) reportedSize = cursor.getLong(sizeIdx)
+                        }
+                    }
+                    if (reportedSize > maxBytes) {
+                        error("File is too large (max 25 MB).")
+                    }
+                    val input = cr.openInputStream(uri) ?: error("Unable to open selected file.")
+                    val bytes = input.use { stream ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(16 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val n = stream.read(buf)
+                            if (n <= 0) break
+                            total += n
+                            if (total > maxBytes) {
+                                error("File is too large (max 25 MB).")
+                            }
+                            out.write(buf, 0, n)
+                        }
+                        out.toByteArray()
+                    }
+                    if (bytes.isEmpty()) error("Selected file is empty.")
+                    Triple(fileName, bytes, mime)
                 }
             }
-            val bytes = cr.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
-            if (bytes.isNotEmpty()) {
-                viewModel.sendAttachment(fileName, bytes, mime, composerText.trim())
-                composerText = ""
-            }
+            loaded
+                .onSuccess { (fileName, bytes, mime) ->
+                    viewModel.sendAttachment(fileName, bytes, mime, captionToSend) { sentChannelId ->
+                        channelDrafts.remove(sentChannelId)
+                        if (state.selectedChannel?.id == sentChannelId) {
+                            composerText = ""
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    viewModel.reportError(err.message ?: "Failed to read attachment.")
+                }
         }
     }
 
@@ -85,7 +138,7 @@ fun MainScreen(
         drawerState = drawerState,
         drawerContent = {
             ModalDrawerSheet(
-                drawerContainerColor = RustCordColors.SidebarBg,
+                drawerContainerColor = LocalRustCordPalette.current.sidebarBg,
                 modifier = Modifier.width(324.dp)
             ) {
                 DiscordDrawerContent(
@@ -97,17 +150,20 @@ fun MainScreen(
                         viewModel.selectChannel(ch)
                         scope.launch { drawerState.close() }
                     },
-                    onOpenSettings = { showSettingsDialog = true }
+                    onOpenSettings = {
+                        scope.launch { drawerState.close() }
+                        onOpenSettings()
+                    }
                 )
             }
         }
     ) {
         Scaffold(
-            containerColor = RustCordColors.ChatBg,
+            containerColor = LocalRustCordPalette.current.chatBg,
             topBar = {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = RustCordColors.SidebarBg,
+                        containerColor = LocalRustCordPalette.current.sidebarBg,
                         titleContentColor = RustCordColors.TextPrimary
                     ),
                     navigationIcon = {
@@ -208,13 +264,16 @@ fun MainScreen(
                                 channelId = state.selectedChannel.id,
                                 messages = state.messages,
                                 compactMode = state.compactMode,
+                                fontScale = state.fontScale,
+                                showMediaPreviews = state.showMediaPreviews,
                                 isLoadingOlder = state.isLoadingOlder,
                                 onLoadOlder = { viewModel.loadOlderMessages() },
                                 onLongPressMessage = { selectedMessageForMenu = it },
                                 onToggleReaction = { msg, reaction ->
                                     viewModel.toggleReaction(msg, reaction.apiKey, reaction.me)
                                 },
-                                onImageClick = { lightboxImageUrl = it }
+                                onImageClick = { lightboxImageUrl = it },
+                                onVideoClick = { url, name -> activeVideo = url to name }
                             )
                         }
                     }
@@ -235,7 +294,7 @@ fun MainScreen(
 
                 // Quick Emoji Bar
                 if (showEmojiBar && state.selectedChannel != null) {
-                    Surface(color = RustCordColors.ElevatedBg, modifier = Modifier.fillMaxWidth()) {
+                    Surface(color = LocalRustCordPalette.current.elevatedBg, modifier = Modifier.fillMaxWidth()) {
                         LazyRow(
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -257,7 +316,7 @@ fun MainScreen(
                 // Reply or Edit banner
                 if (state.replyingTo != null || state.editingMessage != null) {
                     Surface(
-                        color = RustCordColors.ElevatedBg,
+                        color = LocalRustCordPalette.current.elevatedBg,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -277,8 +336,12 @@ fun MainScreen(
                             )
                             IconButton(
                                 onClick = {
+                                    val wasEditing = state.editingMessage != null
                                     viewModel.cancelComposerMode()
-                                    if (state.editingMessage != null) composerText = ""
+                                    if (wasEditing) {
+                                        val cid = state.selectedChannel?.id
+                                        composerText = if (cid != null) channelDrafts[cid].orEmpty() else ""
+                                    }
                                 },
                                 modifier = Modifier.size(28.dp)
                             ) {
@@ -294,7 +357,7 @@ fun MainScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(RustCordColors.SidebarBg)
+                            .background(LocalRustCordPalette.current.sidebarBg)
                             .navigationBarsPadding()
                             .padding(horizontal = 6.dp, vertical = 8.dp)
                     ) {
@@ -310,6 +373,9 @@ fun MainScreen(
                             value = composerText,
                             onValueChange = {
                                 composerText = it
+                                if (state.editingMessage == null) {
+                                    channelDrafts[state.selectedChannel.id] = it
+                                }
                                 viewModel.onComposerTextChanged(it)
                             },
                             placeholder = {
@@ -332,8 +398,8 @@ fun MainScreen(
                             maxLines = 5,
                             shape = RoundedCornerShape(22.dp),
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = RustCordColors.InputBg,
-                                unfocusedContainerColor = RustCordColors.InputBg,
+                                focusedContainerColor = LocalRustCordPalette.current.inputBg,
+                                unfocusedContainerColor = LocalRustCordPalette.current.inputBg,
                                 focusedBorderColor = Color.Transparent,
                                 unfocusedBorderColor = Color.Transparent
                             ),
@@ -345,9 +411,16 @@ fun MainScreen(
                         FilledIconButton(
                             onClick = {
                                 val toSend = composerText
-                                composerText = ""
+                                val wasEditing = state.editingMessage != null
                                 showEmojiBar = false
-                                viewModel.sendMessage(toSend)
+                                viewModel.sendMessage(toSend) { sentChannelId ->
+                                    if (!wasEditing) {
+                                        channelDrafts.remove(sentChannelId)
+                                    }
+                                    if (state.selectedChannel?.id == sentChannelId) {
+                                        composerText = if (wasEditing) channelDrafts[sentChannelId].orEmpty() else ""
+                                    }
+                                }
                             },
                             enabled = composerText.isNotBlank() && !state.isSending,
                             colors = IconButtonDefaults.filledIconButtonColors(
@@ -368,7 +441,7 @@ fun MainScreen(
         val isMine = msg.author.id == state.currentUser?.id
         ModalBottomSheet(
             onDismissRequest = { selectedMessageForMenu = null },
-            containerColor = RustCordColors.SidebarBg
+            containerColor = LocalRustCordPalette.current.sidebarBg
         ) {
             Column(modifier = Modifier.padding(bottom = 24.dp)) {
                 Row(
@@ -380,7 +453,7 @@ fun MainScreen(
                     listOf("👍", "❤️", "😂", "🔥", "😮", "😢").forEach { emoji ->
                         Surface(
                             shape = CircleShape,
-                            color = RustCordColors.InputBg,
+                            color = LocalRustCordPalette.current.inputBg,
                             modifier = Modifier
                                 .size(44.dp)
                                 .clickable {
@@ -394,7 +467,7 @@ fun MainScreen(
                         }
                     }
                 }
-                HorizontalDivider(color = RustCordColors.Divider, modifier = Modifier.padding(vertical = 8.dp))
+                HorizontalDivider(color = LocalRustCordPalette.current.divider, modifier = Modifier.padding(vertical = 8.dp))
                 SheetActionRow(Icons.Rounded.Reply, "Reply") {
                     viewModel.startReply(msg)
                     selectedMessageForMenu = null
@@ -421,7 +494,7 @@ fun MainScreen(
     if (state.showPinsSheet) {
         ModalBottomSheet(
             onDismissRequest = { viewModel.closePinnedMessages() },
-            containerColor = RustCordColors.SidebarBg
+            containerColor = LocalRustCordPalette.current.sidebarBg
         ) {
             Column(
                 modifier = Modifier
@@ -443,7 +516,7 @@ fun MainScreen(
                         items(state.pinnedMessages, key = { it.id }) { pin ->
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
-                                color = RustCordColors.ChatBg,
+                                color = LocalRustCordPalette.current.chatBg,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(modifier = Modifier.padding(12.dp)) {
@@ -474,7 +547,7 @@ fun MainScreen(
         var searchQuery by remember { mutableStateOf("") }
         ModalBottomSheet(
             onDismissRequest = { viewModel.closeSearchSheet() },
-            containerColor = RustCordColors.SidebarBg
+            containerColor = LocalRustCordPalette.current.sidebarBg
         ) {
             Column(
                 modifier = Modifier
@@ -507,6 +580,9 @@ fun MainScreen(
                             CircularProgressIndicator(color = RustCordColors.Blurple)
                         }
                     }
+                    !state.searchError.isNullOrBlank() -> {
+                        Text(state.searchError, color = Color(0xFFF5D08A), fontSize = 13.sp)
+                    }
                     state.searchResults.isEmpty() -> {
                         Text("Enter a keyword to search this server.", color = RustCordColors.TextMuted, fontSize = 13.sp)
                     }
@@ -515,7 +591,7 @@ fun MainScreen(
                             items(state.searchResults, key = { it.id }) { hit ->
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
-                                    color = RustCordColors.ChatBg,
+                                    color = LocalRustCordPalette.current.chatBg,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Column(modifier = Modifier.padding(12.dp)) {
@@ -555,7 +631,7 @@ fun MainScreen(
         Dialog(onDismissRequest = { lightboxImageUrl = null }) {
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = RustCordColors.RailBg,
+                color = LocalRustCordPalette.current.railBg,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 AsyncImage(
@@ -571,62 +647,13 @@ fun MainScreen(
         }
     }
 
-    // Settings Dialog
-    if (showSettingsDialog) {
-        var customStatusInput by remember { mutableStateOf(state.customStatusText) }
-        AlertDialog(
-            onDismissRequest = { showSettingsDialog = false },
-            containerColor = RustCordColors.SidebarBg,
-            title = { Text("RustCord Settings", color = RustCordColors.TextPrimary) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Status", color = RustCordColors.TextSecondary, fontSize = 13.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("online" to "Online", "idle" to "Idle", "dnd" to "DND", "invisible" to "Invis").forEach { (key, label) ->
-                            FilterChip(
-                                selected = state.presenceStatus == key,
-                                onClick = { viewModel.setPresence(key, customStatusInput) },
-                                label = { Text(label, fontSize = 12.sp) }
-                            )
-                        }
-                    }
-                    OutlinedTextField(
-                        value = customStatusInput,
-                        onValueChange = { customStatusInput = it },
-                        label = { Text("Custom Status") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Compact Message Mode", color = RustCordColors.TextPrimary, modifier = Modifier.weight(1f))
-                        Switch(
-                            checked = state.compactMode,
-                            onCheckedChange = { viewModel.setCompactMode(it) }
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        viewModel.setPresence(state.presenceStatus, customStatusInput)
-                        showSettingsDialog = false
-                    }
-                ) { Text("Save") }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        showSettingsDialog = false
-                        viewModel.logout()
-                    }
-                ) {
-                    Text("Sign Out", color = RustCordColors.Dnd)
-                }
-            }
+    // Native ExoPlayer Video Dialog
+    activeVideo?.let { (videoUrl, videoName) ->
+        VideoPlayerDialog(
+            url = videoUrl,
+            filename = videoName,
+            autoPlay = state.autoPlayVideos,
+            onDismiss = { activeVideo = null }
         )
     }
 }
@@ -650,7 +677,7 @@ private fun DiscordDrawerContent(
                 modifier = Modifier
                     .width(72.dp)
                     .fillMaxHeight()
-                    .background(RustCordColors.RailBg)
+                    .background(LocalRustCordPalette.current.railBg)
             ) {
                 item {
                     val selected = state.selectedGuildId == null
@@ -662,7 +689,7 @@ private fun DiscordDrawerContent(
                 }
                 item {
                     HorizontalDivider(
-                        color = RustCordColors.Divider,
+                        color = LocalRustCordPalette.current.divider,
                         modifier = Modifier.width(32.dp)
                     )
                 }
@@ -695,7 +722,7 @@ private fun DiscordDrawerContent(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .background(RustCordColors.SidebarBg)
+                    .background(LocalRustCordPalette.current.sidebarBg)
             ) {
                 val headerTitle = state.selectedGuildId?.let { gid ->
                     state.guilds.firstOrNull { it.id == gid }?.name
@@ -710,7 +737,7 @@ private fun DiscordDrawerContent(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)
                 )
-                HorizontalDivider(color = RustCordColors.Divider)
+                HorizontalDivider(color = LocalRustCordPalette.current.divider)
 
                 if (state.loadingGuildId != null && state.loadingGuildId == state.selectedGuildId) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -770,7 +797,7 @@ private fun DiscordDrawerContent(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(6.dp))
-                                        .background(if (selected) RustCordColors.InputBg else Color.Transparent)
+                                        .background(if (selected) LocalRustCordPalette.current.inputBg else Color.Transparent)
                                         .clickable(enabled = ch.isTextLike) { onSelectChannel(ch) }
                                         .padding(horizontal = 10.dp, vertical = 8.dp)
                                 ) {
@@ -819,7 +846,7 @@ private fun DiscordDrawerContent(
         }
 
         // Bottom User Bar
-        Surface(color = RustCordColors.ElevatedBg, modifier = Modifier.fillMaxWidth()) {
+        Surface(color = LocalRustCordPalette.current.elevatedBg, modifier = Modifier.fillMaxWidth()) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
@@ -837,7 +864,7 @@ private fun DiscordDrawerContent(
                             .size(11.dp)
                             .align(Alignment.BottomEnd)
                             .clip(CircleShape)
-                            .background(RustCordColors.ElevatedBg)
+                            .background(LocalRustCordPalette.current.elevatedBg)
                             .padding(2.dp)
                             .clip(CircleShape)
                             .background(dotColor)
@@ -891,7 +918,7 @@ private fun ServerRailItem(
         Spacer(Modifier.width(8.dp))
         Surface(
             shape = RoundedCornerShape(if (selected) 14.dp else 24.dp),
-            color = if (selected) RustCordColors.Blurple else RustCordColors.ChatBg,
+            color = if (selected) RustCordColors.Blurple else LocalRustCordPalette.current.chatBg,
             modifier = Modifier
                 .size(48.dp)
                 .clickable(onClick = onClick)
@@ -906,26 +933,44 @@ private fun MessageFeed(
     channelId: String,
     messages: List<DiscordMessage>,
     compactMode: Boolean,
+    fontScale: Float,
+    showMediaPreviews: Boolean,
     isLoadingOlder: Boolean,
     onLoadOlder: () -> Unit,
     onLongPressMessage: (DiscordMessage) -> Unit,
     onToggleReaction: (DiscordMessage, DiscordReaction) -> Unit,
-    onImageClick: (String) -> Unit
+    onImageClick: (String) -> Unit,
+    onVideoClick: (String, String) -> Unit
 ) {
     val listState = rememberLazyListState()
 
-    // Instant jump to bottom when switching channels
-    LaunchedEffect(channelId, messages.isNotEmpty()) {
-        if (messages.isNotEmpty()) {
-            listState.scrollToItem(messages.size)
-        }
-    }
+    var prevSize by remember(channelId) { mutableIntStateOf(0) }
+    var prevFirstId by remember(channelId) { mutableStateOf<String?>(null) }
+    var prevLastId by remember(channelId) { mutableStateOf<String?>(null) }
 
-    // Smooth scroll when a new message arrives at the end
-    LaunchedEffect(messages.lastOrNull()?.id) {
-        if (messages.isNotEmpty() && listState.firstVisibleItemIndex >= (messages.size - 12).coerceAtLeast(0)) {
-            listState.animateScrollToItem(messages.size)
+    // Preserve scroll position when older messages are prepended, jump to bottom on initial load
+    LaunchedEffect(channelId, messages.size, messages.firstOrNull()?.id, messages.lastOrNull()?.id) {
+        val currFirst = messages.firstOrNull()?.id
+        val currLast = messages.lastOrNull()?.id
+        when {
+            messages.isEmpty() -> {}
+            prevSize == 0 -> {
+                listState.scrollToItem(messages.size)
+            }
+            messages.size > prevSize && currFirst != prevFirstId && currLast == prevLastId -> {
+                val prepended = messages.size - prevSize
+                listState.scrollToItem(
+                    index = listState.firstVisibleItemIndex + prepended,
+                    scrollOffset = listState.firstVisibleItemScrollOffset
+                )
+            }
+            currLast != prevLastId && listState.firstVisibleItemIndex >= (prevSize - 12).coerceAtLeast(0) -> {
+                listState.animateScrollToItem(messages.size)
+            }
         }
+        prevSize = messages.size
+        prevFirstId = currFirst
+        prevLastId = currLast
     }
 
     LazyColumn(
@@ -962,9 +1007,12 @@ private fun MessageFeed(
                 message = msg,
                 grouped = grouped,
                 compactMode = compactMode,
+                fontScale = fontScale,
+                showMediaPreviews = showMediaPreviews,
                 onLongPress = { onLongPressMessage(msg) },
                 onToggleReaction = { onToggleReaction(msg, it) },
-                onImageClick = onImageClick
+                onImageClick = onImageClick,
+                onVideoClick = onVideoClick
             )
         }
     }
@@ -978,7 +1026,7 @@ private fun DateDivider(dateText: String) {
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
-        HorizontalDivider(color = RustCordColors.Divider, modifier = Modifier.weight(1f))
+        HorizontalDivider(color = LocalRustCordPalette.current.divider, modifier = Modifier.weight(1f))
         Text(
             text = dateText,
             color = RustCordColors.TextMuted,
@@ -986,7 +1034,7 @@ private fun DateDivider(dateText: String) {
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(horizontal = 10.dp)
         )
-        HorizontalDivider(color = RustCordColors.Divider, modifier = Modifier.weight(1f))
+        HorizontalDivider(color = LocalRustCordPalette.current.divider, modifier = Modifier.weight(1f))
     }
 }
 
@@ -996,9 +1044,12 @@ private fun MessageRow(
     message: DiscordMessage,
     grouped: Boolean,
     compactMode: Boolean,
+    fontScale: Float,
+    showMediaPreviews: Boolean,
     onLongPress: () -> Unit,
     onToggleReaction: (DiscordReaction) -> Unit,
-    onImageClick: (String) -> Unit
+    onImageClick: (String) -> Unit,
+    onVideoClick: (String, String) -> Unit
 ) {
     val topPad = if (grouped) 2.dp else if (compactMode) 6.dp else 10.dp
     Column(
@@ -1078,44 +1129,105 @@ private fun MessageRow(
                     }
                     Text(
                         text = annotated,
-                        color = RustCordColors.TextPrimary,
-                        fontSize = 14.5.sp,
-                        lineHeight = 20.sp
+                        color = LocalRustCordPalette.current.textPrimary,
+                        fontSize = (14.5f * fontScale).sp,
+                        lineHeight = (20f * fontScale).sp
                     )
                 }
 
                 message.attachments.forEach { att ->
                     Spacer(Modifier.height(6.dp))
-                    if (att.isImage) {
-                        AsyncImage(
-                            model = att.url,
-                            contentDescription = att.filename,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxWidth(0.84f)
-                                .heightIn(min = 100.dp, max = 250.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { onImageClick(att.url) }
-                        )
-                    } else {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = RustCordColors.SidebarBg,
-                            modifier = Modifier.fillMaxWidth(0.85f)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(10.dp)
+                    when {
+                        att.isImage && showMediaPreviews -> {
+                            AsyncImage(
+                                model = att.url,
+                                contentDescription = att.filename,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxWidth(0.84f)
+                                    .heightIn(min = 100.dp, max = 250.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onImageClick(att.url) }
+                            )
+                        }
+                        att.isVideo -> {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = LocalRustCordPalette.current.sidebarBg,
+                                modifier = Modifier
+                                    .fillMaxWidth(0.88f)
+                                    .clickable { onVideoClick(att.url, att.filename) }
                             ) {
-                                Icon(Icons.Rounded.AttachFile, contentDescription = null, tint = RustCordColors.Blurple)
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = att.filename,
-                                    color = RustCordColors.TextPrimary,
-                                    fontSize = 13.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(12.dp)
+                                ) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = LocalRustCordPalette.current.blurple,
+                                        modifier = Modifier.size(40.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(Icons.Rounded.PlayArrow, contentDescription = "Play video", tint = Color.White)
+                                        }
+                                    }
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = att.filename,
+                                            color = LocalRustCordPalette.current.textPrimary,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "Video • ${att.formattedSize} • Tap to play",
+                                            color = LocalRustCordPalette.current.textMuted,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        att.isAudio && showMediaPreviews -> {
+                            InlineAudioPlayer(
+                                url = att.url,
+                                filename = att.filename,
+                                sizeLabel = att.formattedSize
+                            )
+                        }
+                        else -> {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = LocalRustCordPalette.current.sidebarBg,
+                                modifier = Modifier
+                                    .fillMaxWidth(0.85f)
+                                    .clickable {
+                                        if (att.isImage) onImageClick(att.url)
+                                    }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(10.dp)
+                                ) {
+                                    Icon(Icons.Rounded.AttachFile, contentDescription = null, tint = LocalRustCordPalette.current.blurple)
+                                    Spacer(Modifier.width(8.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = att.filename,
+                                            color = LocalRustCordPalette.current.textPrimary,
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = att.formattedSize,
+                                            color = LocalRustCordPalette.current.textMuted,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -1126,7 +1238,7 @@ private fun MessageRow(
                     val accent = emb.color?.let { Color(0xFF000000.toInt() or it) } ?: RustCordColors.Blurple
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = RustCordColors.SidebarBg,
+                        color = LocalRustCordPalette.current.sidebarBg,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(modifier = Modifier.height(IntrinsicSize.Min)) {
@@ -1142,6 +1254,25 @@ private fun MessageRow(
                                 }
                                 emb.description?.let {
                                     Text(it, color = RustCordColors.TextSecondary, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+                                }
+                                emb.fields.forEach { field ->
+                                    Spacer(Modifier.height(6.dp))
+                                    if (field.name.isNotBlank()) {
+                                        Text(
+                                            text = field.name,
+                                            color = LocalRustCordPalette.current.textPrimary,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 12.5.sp
+                                        )
+                                    }
+                                    if (field.value.isNotBlank()) {
+                                        Text(
+                                            text = field.value,
+                                            color = RustCordColors.TextSecondary,
+                                            fontSize = 12.5.sp,
+                                            modifier = Modifier.padding(top = 2.dp)
+                                        )
+                                    }
                                 }
                                 emb.imageUrl?.let { imgUrl ->
                                     Spacer(Modifier.height(6.dp))
@@ -1170,7 +1301,7 @@ private fun MessageRow(
                         items(message.reactions) { r ->
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = if (r.me) RustCordColors.Blurple.copy(alpha = 0.28f) else RustCordColors.SidebarBg,
+                                color = if (r.me) RustCordColors.Blurple.copy(alpha = 0.28f) else LocalRustCordPalette.current.sidebarBg,
                                 modifier = Modifier.clickable { onToggleReaction(r) }
                             ) {
                                 Text(

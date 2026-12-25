@@ -29,6 +29,37 @@ struct ResumeState {
     seq: Option<u64>,
 }
 
+struct PresenceState {
+    status: String,
+    custom_text: Option<String>,
+}
+
+impl Default for PresenceState {
+    fn default() -> Self {
+        Self {
+            status: "online".to_string(),
+            custom_text: None,
+        }
+    }
+}
+
+fn presence_json(presence: &PresenceState) -> Value {
+    let activities = match &presence.custom_text {
+        Some(t) if !t.trim().is_empty() => json!([{
+            "name": "Custom Status",
+            "type": 4,
+            "state": t
+        }]),
+        _ => json!([]),
+    };
+    json!({
+        "status": presence.status,
+        "since": 0,
+        "activities": activities,
+        "afk": false
+    })
+}
+
 pub fn spawn_gateway(
     token: String,
     event_queue: Arc<Mutex<Vec<UiGatewayEvent>>>,
@@ -37,6 +68,7 @@ pub fn spawn_gateway(
 
     tokio::spawn(async move {
         let mut resume = ResumeState::default();
+        let mut presence = PresenceState::default();
         let mut backoff_secs: u64 = 1;
 
         loop {
@@ -51,7 +83,16 @@ pub fn spawn_gateway(
                 })
                 .unwrap_or_else(|| DEFAULT_GATEWAY_URL.to_string());
 
-            let outcome = run_session(&token, &connect_url, &mut resume, &event_queue, &mut cmd_rx).await;
+            let outcome = run_session(
+                &token,
+                &connect_url,
+                &mut resume,
+                &mut presence,
+                &mut backoff_secs,
+                &event_queue,
+                &mut cmd_rx,
+            )
+            .await;
 
             match outcome {
                 SessionOutcome::Shutdown => {
@@ -77,13 +118,27 @@ pub fn spawn_gateway(
 
                     let sleep = tokio::time::sleep(Duration::from_secs(backoff_secs));
                     tokio::pin!(sleep);
-                    tokio::select! {
-                        _ = &mut sleep => {}
-                        cmd = cmd_rx.recv() => {
-                            if matches!(cmd, None | Some(GatewayCmd::Shutdown)) {
-                                break;
+                    let mut should_shutdown = false;
+                    loop {
+                        tokio::select! {
+                            _ = &mut sleep => break,
+                            cmd = cmd_rx.recv() => {
+                                match cmd {
+                                    None | Some(GatewayCmd::Shutdown) => {
+                                        should_shutdown = true;
+                                        break;
+                                    }
+                                    Some(GatewayCmd::UpdatePresence { status, custom_text }) => {
+                                        presence.status = status;
+                                        presence.custom_text = custom_text;
+                                    }
+                                }
                             }
                         }
+                    }
+                    if should_shutdown {
+                        push_event(&event_queue, "STATUS", json!({ "state": "DISCONNECTED" }));
+                        break;
                     }
                     backoff_secs = (backoff_secs * 2).min(30);
                 }
@@ -104,6 +159,8 @@ async fn run_session(
     token: &str,
     url: &str,
     resume: &mut ResumeState,
+    presence: &mut PresenceState,
+    backoff_secs: &mut u64,
     event_queue: &Arc<Mutex<Vec<UiGatewayEvent>>>,
     cmd_rx: &mut mpsc::UnboundedReceiver<GatewayCmd>,
 ) -> SessionOutcome {
@@ -148,12 +205,20 @@ async fn run_session(
     let mut compressed_buf: Vec<u8> = Vec::with_capacity(16 * 1024);
     let mut heartbeat_interval_ms: u64 = 41_250;
     let mut heartbeat_active = false;
+    let mut waiting_for_ack = false;
     let mut heartbeat_timer = tokio::time::interval(Duration::from_millis(heartbeat_interval_ms));
     heartbeat_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     loop {
         tokio::select! {
             _ = heartbeat_timer.tick(), if heartbeat_active => {
+                if waiting_for_ack {
+                    let _ = sink.send(WsMessage::Close(None)).await;
+                    return SessionOutcome::Reconnect {
+                        clear_session: false,
+                        reason: "Heartbeat ACK timeout".to_string(),
+                    };
+                }
                 let hb = json!({ "op": 1, "d": resume.seq });
                 if let Err(e) = sink.send(WsMessage::Text(hb.to_string())).await {
                     return SessionOutcome::Reconnect {
@@ -161,6 +226,7 @@ async fn run_session(
                         reason: format!("Heartbeat send failed: {}", e),
                     };
                 }
+                waiting_for_ack = true;
             }
             cmd = cmd_rx.recv() => {
                 match cmd {
@@ -169,22 +235,11 @@ async fn run_session(
                         return SessionOutcome::Shutdown;
                     }
                     Some(GatewayCmd::UpdatePresence { status, custom_text }) => {
-                        let activities = match custom_text {
-                            Some(t) if !t.trim().is_empty() => json!([{
-                                "name": "Custom Status",
-                                "type": 4,
-                                "state": t
-                            }]),
-                            _ => json!([]),
-                        };
+                        presence.status = status;
+                        presence.custom_text = custom_text;
                         let payload = json!({
                             "op": 3,
-                            "d": {
-                                "status": status,
-                                "since": 0,
-                                "activities": activities,
-                                "afk": false
-                            }
+                            "d": presence_json(presence)
                         });
                         let _ = sink.send(WsMessage::Text(payload.to_string())).await;
                     }
@@ -265,6 +320,7 @@ async fn run_session(
                         heartbeat_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                         heartbeat_timer.tick().await;
                         heartbeat_active = true;
+                        waiting_for_ack = false;
 
                         let auth_payload = if let (Some(sid), Some(seq)) = (&resume.session_id, resume.seq) {
                             json!({
@@ -282,12 +338,7 @@ async fn run_session(
                                     "token": token,
                                     "capabilities": fingerprint::CAPABILITIES,
                                     "properties": fingerprint::properties_json(),
-                                    "presence": {
-                                        "status": "online",
-                                        "since": 0,
-                                        "activities": [],
-                                        "afk": false
-                                    },
+                                    "presence": presence_json(presence),
                                     "compress": false,
                                     "client_state": {
                                         "guild_versions": {}
@@ -301,6 +352,10 @@ async fn run_session(
                                 reason: format!("Auth send failed: {}", e),
                             };
                         }
+                    }
+                    // Heartbeat ACK
+                    11 => {
+                        waiting_for_ack = false;
                     }
                     // Heartbeat request
                     1 => {
@@ -329,19 +384,35 @@ async fn run_session(
 
                         match event_name {
                             "READY" => {
+                                *backoff_secs = 1;
                                 if let Some(sid) = data.get("session_id").and_then(|s| s.as_str()) {
                                     resume.session_id = Some(sid.to_string());
                                 }
                                 if let Some(rurl) = data.get("resume_gateway_url").and_then(|s| s.as_str()) {
                                     resume.resume_url = Some(rurl.to_string());
                                 }
-                                push_event(event_queue, "STATUS", json!({ "state": "CONNECTED" }));
+                                push_event(
+                                    event_queue,
+                                    "STATUS",
+                                    json!({ "state": "CONNECTED", "resumed": false }),
+                                );
                                 if let Some(user) = data.get("user") {
                                     push_event(event_queue, "READY_USER", user.clone());
                                 }
                             }
                             "RESUMED" => {
-                                push_event(event_queue, "STATUS", json!({ "state": "CONNECTED" }));
+                                *backoff_secs = 1;
+                                // Re-apply presence in case it changed while disconnected
+                                let payload = json!({
+                                    "op": 3,
+                                    "d": presence_json(presence)
+                                });
+                                let _ = sink.send(WsMessage::Text(payload.to_string())).await;
+                                push_event(
+                                    event_queue,
+                                    "STATUS",
+                                    json!({ "state": "CONNECTED", "resumed": true }),
+                                );
                             }
                             "MESSAGE_CREATE"
                             | "MESSAGE_UPDATE"
@@ -366,7 +437,7 @@ fn inflate_zlib(decompressor: &mut Decompress, input: &[u8]) -> Result<String, S
     let mut chunk = [0u8; 16 * 1024];
     let mut offset = 0;
 
-    while offset < input.len() {
+    loop {
         let before_in = decompressor.total_in();
         let before_out = decompressor.total_out();
         let status = decompressor
@@ -377,10 +448,13 @@ fn inflate_zlib(decompressor: &mut Decompress, input: &[u8]) -> Result<String, S
         output.extend_from_slice(&chunk[..produced]);
         offset += consumed;
 
+        if matches!(status, flate2::Status::StreamEnd) {
+            break;
+        }
+        if offset >= input.len() && produced < chunk.len() {
+            break;
+        }
         if consumed == 0 && produced == 0 {
-            if matches!(status, flate2::Status::BufError) {
-                break;
-            }
             break;
         }
     }

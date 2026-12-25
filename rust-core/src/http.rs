@@ -182,12 +182,55 @@ impl DiscordHttp {
     pub async fn search_guild_messages(&self, guild_id: &str, query: &str) -> Result<Vec<Message>> {
         let encoded = url_encode(query);
         let path = format!("/guilds/{}/messages/search?content={}", guild_id, encoded);
-        let v = self.request_json(Method::GET, &path, None).await?;
+        let url = format!("{}{}", API_BASE, path);
+        let mut attempts = 0;
+
+        let v: Value = loop {
+            attempts += 1;
+            let resp = self
+                .client
+                .get(&url)
+                .headers(self.base_headers()?)
+                .send()
+                .await
+                .with_context(|| format!("Network error on {}", path))?;
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+
+            if status == StatusCode::ACCEPTED {
+                return Err(anyhow!(
+                    "Discord is still indexing this server's messages. Please try again in a moment."
+                ));
+            }
+            if status == StatusCode::TOO_MANY_REQUESTS && attempts <= 3 {
+                let wait_secs = serde_json::from_str::<Value>(&text)
+                    .ok()
+                    .and_then(|j| j.get("retry_after").and_then(|r| r.as_f64()))
+                    .unwrap_or(1.5)
+                    .clamp(0.25, 10.0);
+                tokio::time::sleep(Duration::from_secs_f64(wait_secs)).await;
+                continue;
+            }
+            if !status.is_success() {
+                let msg = serde_json::from_str::<Value>(&text)
+                    .ok()
+                    .and_then(|j| j.get("message").and_then(|m| m.as_str()).map(|s| s.to_string()))
+                    .unwrap_or_else(|| text.chars().take(200).collect());
+                return Err(anyhow!("Discord API {} ({}): {}", status.as_u16(), path, msg));
+            }
+            break serde_json::from_str(&text)
+                .with_context(|| format!("Failed to parse JSON from {}", path))?;
+        };
+
         let mut results = Vec::new();
         if let Some(groups) = v.get("messages").and_then(|m| m.as_array()) {
             for group in groups {
                 if let Some(arr) = group.as_array() {
-                    if let Some(hit) = arr.iter().find(|m| m.get("hit").and_then(|h| h.as_bool()).unwrap_or(false)).or_else(|| arr.first()) {
+                    if let Some(hit) = arr
+                        .iter()
+                        .find(|m| m.get("hit").and_then(|h| h.as_bool()).unwrap_or(false))
+                        .or_else(|| arr.first())
+                    {
                         if let Ok(msg) = serde_json::from_value::<Message>(hit.clone()) {
                             results.push(msg);
                         }
@@ -253,36 +296,66 @@ impl DiscordHttp {
         filename: &str,
         bytes: Vec<u8>,
         mime_type: &str,
+        reply_to_id: Option<&str>,
     ) -> Result<Message> {
         let url = format!("{}/channels/{}/messages", API_BASE, channel_id);
-        let payload_json = serde_json::to_string(&json!({
+        let mut payload = json!({
             "content": content
-        }))?;
-
-        let file_part = reqwest::multipart::Part::bytes(bytes)
-            .file_name(filename.to_string())
-            .mime_str(if mime_type.is_empty() { "application/octet-stream" } else { mime_type })
-            .context("Invalid MIME type")?;
-
-        let form = reqwest::multipart::Form::new()
-            .text("payload_json", payload_json)
-            .part("files[0]", file_part);
-
-        let resp = self
-            .client
-            .post(&url)
-            .headers(self.base_headers()?)
-            .multipart(form)
-            .send()
-            .await
-            .context("Failed to upload attachment")?;
-
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
-        if !status.is_success() {
-            return Err(anyhow!("Upload failed ({}): {}", status.as_u16(), text));
+        });
+        if let Some(ref_id) = reply_to_id {
+            if !ref_id.is_empty() {
+                payload["message_reference"] = json!({
+                    "message_id": ref_id,
+                    "fail_if_not_exists": false
+                });
+            }
         }
-        Ok(serde_json::from_str(&text)?)
+        let payload_json = serde_json::to_string(&payload)?;
+        let mime = if mime_type.is_empty() {
+            "application/octet-stream"
+        } else {
+            mime_type
+        };
+
+        let mut attempts = 0;
+        loop {
+            attempts += 1;
+            let file_part = reqwest::multipart::Part::bytes(bytes.clone())
+                .file_name(filename.to_string())
+                .mime_str(mime)
+                .context("Invalid MIME type")?;
+
+            let form = reqwest::multipart::Form::new()
+                .text("payload_json", payload_json.clone())
+                .part("files[0]", file_part);
+
+            let resp = self
+                .client
+                .post(&url)
+                .headers(self.base_headers()?)
+                .multipart(form)
+                .send()
+                .await
+                .context("Failed to upload attachment")?;
+
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+
+            if status == StatusCode::TOO_MANY_REQUESTS && attempts <= 3 {
+                let wait_secs = serde_json::from_str::<Value>(&text)
+                    .ok()
+                    .and_then(|v| v.get("retry_after").and_then(|r| r.as_f64()))
+                    .unwrap_or(1.5)
+                    .clamp(0.25, 10.0);
+                tokio::time::sleep(Duration::from_secs_f64(wait_secs)).await;
+                continue;
+            }
+
+            if !status.is_success() {
+                return Err(anyhow!("Upload failed ({}): {}", status.as_u16(), text));
+            }
+            return Ok(serde_json::from_str(&text)?);
+        }
     }
 
     pub async fn edit_message(

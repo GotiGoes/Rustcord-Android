@@ -51,7 +51,7 @@ data class DiscordChannel(
 ) {
     val isCategory: Boolean get() = type == 4
     val isVoice: Boolean get() = type == 2 || type == 13
-    val isTextLike: Boolean get() = type in listOf(0, 1, 3, 5, 10, 11, 12, 15)
+    val isTextLike: Boolean get() = type in listOf(0, 1, 3, 5, 10, 11, 12)
 
     val displayName: String
         get() = when {
@@ -74,7 +74,33 @@ data class DiscordAttachment(
                 it.endsWith(".png") || it.endsWith(".jpg") || it.endsWith(".jpeg") ||
                     it.endsWith(".webp") || it.endsWith(".gif")
             }
+
+    val isVideo: Boolean
+        get() = contentType?.startsWith("video/") == true ||
+            filename.lowercase().let {
+                it.endsWith(".mp4") || it.endsWith(".webm") || it.endsWith(".mov") || it.endsWith(".mkv")
+            }
+
+    val isAudio: Boolean
+        get() = contentType?.startsWith("audio/") == true ||
+            filename.lowercase().let {
+                it.endsWith(".mp3") || it.endsWith(".ogg") || it.endsWith(".wav") ||
+                    it.endsWith(".m4a") || it.endsWith(".flac") || it.endsWith(".opus")
+            }
+
+    val formattedSize: String
+        get() = when {
+            size >= 1_048_576L -> String.format("%.1f MB", size / 1_048_576.0)
+            size >= 1_024L -> "${size / 1_024L} KB"
+            else -> "$size B"
+        }
 }
+
+data class DiscordEmbedField(
+    val name: String,
+    val value: String,
+    val inline: Boolean = false
+)
 
 data class DiscordEmbed(
     val title: String?,
@@ -82,7 +108,8 @@ data class DiscordEmbed(
     val url: String?,
     val color: Int?,
     val imageUrl: String?,
-    val footerText: String?
+    val footerText: String?,
+    val fields: List<DiscordEmbedField> = emptyList()
 )
 
 data class DiscordReaction(
@@ -158,41 +185,54 @@ object DiscordParsers {
             )
         }
 
+    fun parseAttachments(attArr: JSONArray?): List<DiscordAttachment> {
+        if (attArr == null) return emptyList()
+        return (0 until attArr.length()).map { i ->
+            val a = attArr.getJSONObject(i)
+            DiscordAttachment(
+                id = a.optString("id"),
+                filename = a.optString("filename", "file"),
+                size = a.optLong("size", 0L),
+                url = a.optString("url"),
+                contentType = a.optStr("content_type")
+            )
+        }
+    }
+
+    fun parseEmbeds(embArr: JSONArray?): List<DiscordEmbed> {
+        if (embArr == null) return emptyList()
+        return (0 until embArr.length()).map { i ->
+            val e = embArr.getJSONObject(i)
+            val fieldsArr = e.optJSONArray("fields")
+            val fields = if (fieldsArr != null) {
+                (0 until fieldsArr.length()).map { fIdx ->
+                    val f = fieldsArr.getJSONObject(fIdx)
+                    DiscordEmbedField(
+                        name = f.optString("name", ""),
+                        value = f.optString("value", ""),
+                        inline = f.optBoolean("inline", false)
+                    )
+                }
+            } else {
+                emptyList()
+            }
+            DiscordEmbed(
+                title = e.optStr("title"),
+                description = e.optStr("description"),
+                url = e.optStr("url"),
+                color = if (e.has("color") && !e.isNull("color")) e.optInt("color") else null,
+                imageUrl = e.optJSONObject("image")?.optStr("url")
+                    ?: e.optJSONObject("thumbnail")?.optStr("url"),
+                footerText = e.optJSONObject("footer")?.optStr("text"),
+                fields = fields
+            )
+        }
+    }
+
     fun parseMessage(o: JSONObject): DiscordMessage {
         val authorObj = o.optJSONObject("author") ?: JSONObject()
-        val attArr = o.optJSONArray("attachments")
-        val attachments = if (attArr != null) {
-            (0 until attArr.length()).map { i ->
-                val a = attArr.getJSONObject(i)
-                DiscordAttachment(
-                    id = a.optString("id"),
-                    filename = a.optString("filename", "file"),
-                    size = a.optLong("size", 0L),
-                    url = a.optString("url"),
-                    contentType = a.optStr("content_type")
-                )
-            }
-        } else {
-            emptyList()
-        }
-
-        val embArr = o.optJSONArray("embeds")
-        val embeds = if (embArr != null) {
-            (0 until embArr.length()).map { i ->
-                val e = embArr.getJSONObject(i)
-                DiscordEmbed(
-                    title = e.optStr("title"),
-                    description = e.optStr("description"),
-                    url = e.optStr("url"),
-                    color = if (e.has("color") && !e.isNull("color")) e.optInt("color") else null,
-                    imageUrl = e.optJSONObject("image")?.optStr("url")
-                        ?: e.optJSONObject("thumbnail")?.optStr("url"),
-                    footerText = e.optJSONObject("footer")?.optStr("text")
-                )
-            }
-        } else {
-            emptyList()
-        }
+        val attachments = parseAttachments(o.optJSONArray("attachments"))
+        val embeds = parseEmbeds(o.optJSONArray("embeds"))
 
         val reactArr = o.optJSONArray("reactions")
         val reactions = if (reactArr != null) {

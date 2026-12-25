@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import app.rustcord.android.ui.SoundEffects
 import java.util.Locale
 import java.util.TimeZone
 
@@ -23,6 +24,7 @@ enum class ConnectionStatus {
 data class RustCordUiState(
     val isLoggedIn: Boolean = false,
     val isConnecting: Boolean = false,
+    val hasSavedToken: Boolean = false,
     val connectionStatus: ConnectionStatus = ConnectionStatus.DISCONNECTED,
     val currentUser: DiscordUser? = null,
     val presenceStatus: String = "online",
@@ -41,6 +43,7 @@ data class RustCordUiState(
     val showSearchSheet: Boolean = false,
     val searchResults: List<DiscordMessage> = emptyList(),
     val isSearching: Boolean = false,
+    val searchError: String? = null,
     val isLoadingMessages: Boolean = false,
     val isLoadingOlder: Boolean = false,
     val isSending: Boolean = false,
@@ -48,6 +51,11 @@ data class RustCordUiState(
     val editingMessage: DiscordMessage? = null,
     val typingUsers: Map<String, Long> = emptyMap(),
     val compactMode: Boolean = false,
+    val themeMode: String = "dark",
+    val fontScale: Float = 1.0f,
+    val soundEffectsEnabled: Boolean = true,
+    val autoPlayVideos: Boolean = true,
+    val showMediaPreviews: Boolean = true,
     val errorMessage: String? = null
 ) {
     val activeChannels: List<DiscordChannel>
@@ -61,7 +69,15 @@ data class RustCordUiState(
 class RustCordViewModel(application: Application) : AndroidViewModel(application) {
     private val storage = TokenStorage(application)
     private val _state = MutableStateFlow(
-        RustCordUiState(compactMode = storage.isCompactMode())
+        RustCordUiState(
+            hasSavedToken = storage.loadToken() != null,
+            compactMode = storage.isCompactMode(),
+            themeMode = storage.getThemeMode(),
+            fontScale = storage.getFontScale(),
+            soundEffectsEnabled = storage.isSoundEffectsEnabled(),
+            autoPlayVideos = storage.isAutoPlayVideos(),
+            showMediaPreviews = storage.isShowMediaPreviews()
+        )
     )
     val state: StateFlow<RustCordUiState> = _state.asStateFlow()
 
@@ -69,6 +85,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
     private val messageCache = mutableMapOf<String, List<DiscordMessage>>()
     private var pollJob: Job? = null
     private var lastTypingSentMs: Long = 0L
+    private var hasConnectedOnce: Boolean = false
 
     init {
         storage.loadToken()?.let { saved ->
@@ -78,6 +95,19 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
 
     fun clearError() {
         _state.update { it.copy(errorMessage = null) }
+    }
+
+    fun reportError(message: String) {
+        _state.update { it.copy(errorMessage = message) }
+    }
+
+    fun retrySavedLogin() {
+        val saved = storage.loadToken()
+        if (saved != null) {
+            login(saved)
+        } else {
+            _state.update { it.copy(hasSavedToken = false, errorMessage = "No saved token found.") }
+        }
     }
 
     fun login(rawToken: String) {
@@ -104,6 +134,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                     _state.update {
                         it.copy(
                             isLoggedIn = true,
+                            hasSavedToken = true,
                             isConnecting = false,
                             currentUser = user,
                             errorMessage = null
@@ -127,10 +158,19 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
     fun logout() {
         pollJob?.cancel()
         pollJob = null
+        hasConnectedOnce = false
         messageCache.clear()
         RustCordBridge.disconnect()
         storage.clearToken()
-        _state.value = RustCordUiState(compactMode = storage.isCompactMode())
+        _state.value = RustCordUiState(
+            hasSavedToken = false,
+            compactMode = storage.isCompactMode(),
+            themeMode = storage.getThemeMode(),
+            fontScale = storage.getFontScale(),
+            soundEffectsEnabled = storage.isSoundEffectsEnabled(),
+            autoPlayVideos = storage.isAutoPlayVideos(),
+            showMediaPreviews = storage.isShowMediaPreviews()
+        )
     }
 
     private fun loadInitialData() {
@@ -152,10 +192,12 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                 )
             }
 
-            if (dms.isNotEmpty()) {
-                selectChannel(dms.first())
-            } else if (guilds.isNotEmpty()) {
-                selectGuild(guilds.first().id)
+            if (_state.value.selectedChannel == null) {
+                if (dms.isNotEmpty()) {
+                    selectChannel(dms.first())
+                } else if (guilds.isNotEmpty()) {
+                    selectGuild(guilds.first().id)
+                }
             }
         }
     }
@@ -298,7 +340,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun openSearchSheet() {
-        _state.update { it.copy(showSearchSheet = true, searchResults = emptyList(), isSearching = false) }
+        _state.update { it.copy(showSearchSheet = true, searchResults = emptyList(), isSearching = false, searchError = null) }
     }
 
     fun closeSearchSheet() {
@@ -309,11 +351,26 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         val gid = _state.value.selectedGuildId ?: return
         val q = query.trim()
         if (q.isEmpty()) return
-        _state.update { it.copy(isSearching = true, searchResults = emptyList()) }
+        _state.update { it.copy(isSearching = true, searchResults = emptyList(), searchError = null) }
         viewModelScope.launch {
             RustCordBridge.searchMessages(gid, q)
-                .onSuccess { hits -> _state.update { it.copy(searchResults = hits, isSearching = false) } }
-                .onFailure { err -> _state.update { it.copy(isSearching = false, errorMessage = err.message) } }
+                .onSuccess { hits ->
+                    _state.update {
+                        it.copy(
+                            searchResults = hits,
+                            isSearching = false,
+                            searchError = if (hits.isEmpty()) "No matching messages found." else null
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _state.update {
+                        it.copy(
+                            isSearching = false,
+                            searchError = err.message ?: "Search failed."
+                        )
+                    }
+                }
         }
     }
 
@@ -338,39 +395,43 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun sendMessage(text: String) {
+    fun sendMessage(text: String, onSent: (String) -> Unit = {}) {
         val trimmed = text.trim()
         val s = _state.value
         val ch = s.selectedChannel ?: return
         if (trimmed.isEmpty() || s.isSending) return
 
+        val targetChannelId = ch.id
         val editing = s.editingMessage
         val replying = s.replyingTo
 
         _state.update { it.copy(isSending = true) }
         viewModelScope.launch {
             val result = if (editing != null) {
-                RustCordBridge.editMessage(ch.id, editing.id, trimmed)
+                RustCordBridge.editMessage(targetChannelId, editing.id, trimmed)
             } else {
-                RustCordBridge.sendMessage(ch.id, trimmed, replying?.id.orEmpty())
+                RustCordBridge.sendMessage(targetChannelId, trimmed, replying?.id.orEmpty())
             }
 
             result
                 .onSuccess { msg ->
+                    val base = messageCache[targetChannelId].orEmpty()
+                    val updated = if (base.any { it.id == msg.id }) {
+                        base.map { if (it.id == msg.id) msg else it }
+                    } else {
+                        base + msg
+                    }
+                    messageCache[targetChannelId] = updated
                     _state.update { cur ->
-                        val updated = if (cur.messages.any { it.id == msg.id }) {
-                            cur.messages.map { if (it.id == msg.id) msg else it }
-                        } else {
-                            cur.messages + msg
-                        }
-                        messageCache[ch.id] = updated
+                        val sameChannel = cur.selectedChannel?.id == targetChannelId
                         cur.copy(
-                            messages = updated,
+                            messages = if (sameChannel) updated else cur.messages,
                             isSending = false,
-                            replyingTo = null,
-                            editingMessage = null
+                            replyingTo = if (sameChannel) null else cur.replyingTo,
+                            editingMessage = if (sameChannel) null else cur.editingMessage
                         )
                     }
+                    onSent(targetChannelId)
                 }
                 .onFailure { err ->
                     _state.update { it.copy(isSending = false, errorMessage = err.message) }
@@ -378,19 +439,36 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun sendAttachment(filename: String, bytes: ByteArray, mimeType: String, caption: String = "") {
-        val ch = _state.value.selectedChannel ?: return
-        if (bytes.isEmpty()) return
+    fun sendAttachment(
+        filename: String,
+        bytes: ByteArray,
+        mimeType: String,
+        caption: String = "",
+        onSent: (String) -> Unit = {}
+    ) {
+        val s = _state.value
+        val ch = s.selectedChannel ?: return
+        if (bytes.isEmpty() || s.isSending) return
+
+        val targetChannelId = ch.id
+        val replyToId = s.replyingTo?.id.orEmpty()
 
         _state.update { it.copy(isSending = true) }
         viewModelScope.launch {
-            RustCordBridge.sendAttachment(ch.id, caption, filename, bytes, mimeType)
+            RustCordBridge.sendAttachment(targetChannelId, caption, filename, bytes, mimeType, replyToId)
                 .onSuccess { msg ->
+                    val base = messageCache[targetChannelId].orEmpty()
+                    val updated = if (base.any { it.id == msg.id }) base else base + msg
+                    messageCache[targetChannelId] = updated
                     _state.update { cur ->
-                        val updated = if (cur.messages.any { it.id == msg.id }) cur.messages else cur.messages + msg
-                        messageCache[ch.id] = updated
-                        cur.copy(messages = updated, isSending = false)
+                        val sameChannel = cur.selectedChannel?.id == targetChannelId
+                        cur.copy(
+                            messages = if (sameChannel) updated else cur.messages,
+                            isSending = false,
+                            replyingTo = if (sameChannel) null else cur.replyingTo
+                        )
                     }
+                    onSent(targetChannelId)
                 }
                 .onFailure { err ->
                     _state.update { it.copy(isSending = false, errorMessage = err.message) }
@@ -433,6 +511,42 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         _state.update { it.copy(compactMode = enabled) }
     }
 
+    fun setThemeMode(mode: String) {
+        storage.setThemeMode(mode)
+        _state.update { it.copy(themeMode = mode) }
+    }
+
+    fun setFontScale(scale: Float) {
+        val clamped = scale.coerceIn(0.85f, 1.25f)
+        storage.setFontScale(clamped)
+        _state.update { it.copy(fontScale = clamped) }
+    }
+
+    fun setSoundEffectsEnabled(enabled: Boolean) {
+        storage.setSoundEffectsEnabled(enabled)
+        _state.update { it.copy(soundEffectsEnabled = enabled) }
+    }
+
+    fun setAutoPlayVideos(enabled: Boolean) {
+        storage.setAutoPlayVideos(enabled)
+        _state.update { it.copy(autoPlayVideos = enabled) }
+    }
+
+    fun setShowMediaPreviews(enabled: Boolean) {
+        storage.setShowMediaPreviews(enabled)
+        _state.update { it.copy(showMediaPreviews = enabled) }
+    }
+
+    fun clearCache() {
+        messageCache.clear()
+        refreshChannel()
+    }
+
+    fun reconnectGateway() {
+        val saved = storage.loadToken() ?: return
+        login(saved)
+    }
+
     private fun startGatewayPolling() {
         pollJob?.cancel()
         pollJob = viewModelScope.launch {
@@ -468,6 +582,15 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                     else -> ConnectionStatus.DISCONNECTED
                 }
                 _state.update { it.copy(connectionStatus = st) }
+                if (st == ConnectionStatus.CONNECTED) {
+                    val resumed = payload.optBoolean("resumed", true)
+                    if (!resumed && hasConnectedOnce) {
+                        _state.value.selectedChannel?.let { openCh ->
+                            refetchChannelSilently(openCh.id)
+                        }
+                    }
+                    hasConnectedOnce = true
+                }
                 if (st == ConnectionStatus.AUTH_FAILED) {
                     _state.update {
                         it.copy(errorMessage = "Discord rejected the token (4004). Please sign in again.")
@@ -476,6 +599,24 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
             }
             "MESSAGE_CREATE" -> {
                 val msg = DiscordParsers.parseMessage(payload)
+                val curState = _state.value
+                val myId = curState.currentUser?.id
+                val isDm = !payload.has("guild_id") || payload.isNull("guild_id") ||
+                    curState.dmChannels.any { it.id == msg.channelId }
+                val mentionsMe = myId != null && (
+                    msg.content.contains("<@$myId>") ||
+                        msg.content.contains("<@!$myId>") ||
+                        payload.optJSONArray("mentions")?.let { arr ->
+                            (0 until arr.length()).any { i -> arr.optJSONObject(i)?.optString("id") == myId }
+                        } == true
+                    )
+                if (msg.author.id != myId &&
+                    curState.soundEffectsEnabled &&
+                    curState.presenceStatus != "dnd" &&
+                    (isDm || mentionsMe)
+                ) {
+                    SoundEffects.playNotification(getApplication())
+                }
                 // Also update cached messages for background channels
                 messageCache[msg.channelId]?.let { existing ->
                     if (existing.none { it.id == msg.id }) {
@@ -502,23 +643,35 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
             "MESSAGE_UPDATE" -> {
                 val id = payload.optString("id")
                 val cid = payload.optString("channel_id")
-                if (payload.has("content")) {
-                    val newContent = payload.optString("content")
-                    val editedTs = if (!payload.isNull("edited_timestamp")) payload.optString("edited_timestamp") else null
-                    messageCache[cid]?.let { existing ->
-                        messageCache[cid] = existing.map { m ->
-                            if (m.id == id) m.copy(content = newContent, editedTimestamp = editedTs ?: m.editedTimestamp)
-                            else m
+                val hasContent = payload.has("content") && !payload.isNull("content")
+                val hasEditedTs = payload.has("edited_timestamp")
+                val hasPinned = payload.has("pinned") && !payload.isNull("pinned")
+                val hasEmbeds = payload.has("embeds") && !payload.isNull("embeds")
+                val hasAttachments = payload.has("attachments") && !payload.isNull("attachments")
+                if (hasContent || hasEditedTs || hasPinned || hasEmbeds || hasAttachments) {
+                    val applyPatch: (DiscordMessage) -> DiscordMessage = { m ->
+                        if (m.id != id) {
+                            m
+                        } else {
+                            m.copy(
+                                content = if (hasContent) payload.optString("content") else m.content,
+                                editedTimestamp = if (hasEditedTs) {
+                                    if (payload.isNull("edited_timestamp")) null else payload.optString("edited_timestamp")
+                                } else {
+                                    m.editedTimestamp
+                                },
+                                pinned = if (hasPinned) payload.optBoolean("pinned") else m.pinned,
+                                embeds = if (hasEmbeds) DiscordParsers.parseEmbeds(payload.optJSONArray("embeds")) else m.embeds,
+                                attachments = if (hasAttachments) DiscordParsers.parseAttachments(payload.optJSONArray("attachments")) else m.attachments
+                            )
                         }
+                    }
+                    messageCache[cid]?.let { existing ->
+                        messageCache[cid] = existing.map(applyPatch)
                     }
                     if (_state.value.selectedChannel?.id == cid) {
                         _state.update { cur ->
-                            cur.copy(
-                                messages = cur.messages.map { m ->
-                                    if (m.id == id) m.copy(content = newContent, editedTimestamp = editedTs ?: m.editedTimestamp)
-                                    else m
-                                }
-                            )
+                            cur.copy(messages = cur.messages.map(applyPatch))
                         }
                     }
                 }
@@ -581,6 +734,27 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
             }
+        }
+    }
+
+    private fun refetchChannelSilently(channelId: String) {
+        viewModelScope.launch {
+            RustCordBridge.getMessages(channelId)
+                .onSuccess { msgs ->
+                    val existing = messageCache[channelId].orEmpty()
+                    val byId = LinkedHashMap<String, DiscordMessage>()
+                    existing.forEach { byId[it.id] = it }
+                    msgs.forEach { byId[it.id] = it }
+                    val merged = byId.values.sortedBy { it.id.toLongOrNull() ?: 0L }.takeLast(150)
+                    messageCache[channelId] = merged
+                    _state.update { s ->
+                        if (s.selectedChannel?.id == channelId) {
+                            s.copy(messages = merged)
+                        } else {
+                            s
+                        }
+                    }
+                }
         }
     }
 

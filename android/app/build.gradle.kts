@@ -4,6 +4,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+
 android {
     namespace = "app.rustcord.android"
     compileSdk = 34
@@ -12,16 +14,45 @@ android {
         applicationId = "app.rustcord.android"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.4.58-android"
+        versionCode = ciRunNumber + 10
+        versionName = "0.4.58-android.$ciRunNumber"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
     }
 
+    val ksPath = System.getenv("RUSTCORD_KEYSTORE_PATH")
+    val ksPass = System.getenv("RUSTCORD_STORE_PASSWORD")
+    val ksAlias = System.getenv("RUSTCORD_KEY_ALIAS")
+    val ksKeyPass = System.getenv("RUSTCORD_KEY_PASSWORD")
+    val hasCiSigning = !ksPath.isNullOrBlank() &&
+        !ksPass.isNullOrBlank() &&
+        !ksAlias.isNullOrBlank() &&
+        !ksKeyPass.isNullOrBlank() &&
+        file(ksPath).exists()
+
+    signingConfigs {
+        if (hasCiSigning) {
+            create("rustcord") {
+                storeFile = file(ksPath!!)
+                storePassword = ksPass
+                keyAlias = ksAlias
+                keyPassword = ksKeyPass
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            if (hasCiSigning) {
+                signingConfig = signingConfigs.getByName("rustcord")
+            }
+        }
         release {
+            if (hasCiSigning) {
+                signingConfig = signingConfigs.getByName("rustcord")
+            }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -41,6 +72,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {
@@ -66,6 +98,8 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
 
     implementation("io.coil-kt:coil-compose:2.7.0")
+    implementation("androidx.media3:media3-exoplayer:1.4.1")
+    implementation("androidx.media3:media3-ui:1.4.1")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 }

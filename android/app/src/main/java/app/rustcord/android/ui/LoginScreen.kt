@@ -22,8 +22,10 @@ import androidx.compose.ui.unit.sp
 @Composable
 fun LoginScreen(
     isConnecting: Boolean,
+    hasSavedToken: Boolean,
     errorMessage: String?,
-    onLogin: (String) -> Unit
+    onLogin: (String) -> Unit,
+    onRetrySavedLogin: () -> Unit
 ) {
     var token by remember { mutableStateOf("") }
     var showToken by remember { mutableStateOf(false) }
@@ -143,6 +145,20 @@ fun LoginScreen(
                     Text("Connecting…")
                 } else {
                     Text("Sign In", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                }
+            }
+
+            if (hasSavedToken) {
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = onRetrySavedLogin,
+                    enabled = !isConnecting,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                ) {
+                    Text("Retry Saved Session", color = RustCordColors.TextPrimary, fontWeight = FontWeight.Medium)
                 }
             }
         }

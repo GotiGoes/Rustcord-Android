@@ -26,7 +26,8 @@ object RustCordBridge {
         content: String,
         filename: String,
         bytes: ByteArray,
-        mimeType: String
+        mimeType: String,
+        replyToId: String
     ): String
     @JvmStatic private external fun nativeEditMessage(channelId: String, messageId: String, content: String): String
     @JvmStatic private external fun nativeDeleteMessage(channelId: String, messageId: String): String
@@ -103,9 +104,10 @@ object RustCordBridge {
         content: String,
         filename: String,
         bytes: ByteArray,
-        mimeType: String
+        mimeType: String,
+        replyToId: String = ""
     ): Result<DiscordMessage> = withContext(Dispatchers.IO) {
-        unwrapObject(nativeSendAttachment(channelId, content, filename, bytes, mimeType))
+        unwrapObject(nativeSendAttachment(channelId, content, filename, bytes, mimeType, replyToId))
             .map { DiscordParsers.parseMessage(it) }
     }
 

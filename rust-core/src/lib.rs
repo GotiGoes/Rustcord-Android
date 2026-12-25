@@ -290,16 +290,19 @@ pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeSendAttach
     filename: JString,
     bytes: JByteArray,
     mime_type: JString,
+    reply_to_id: JString,
 ) -> jstring {
     let cid = get_string(&mut env, channel_id);
     let text = get_string(&mut env, content);
     let fname = get_string(&mut env, filename);
     let mime = get_string(&mut env, mime_type);
+    let reply = get_string(&mut env, reply_to_id);
+    let reply_opt = if reply.is_empty() { None } else { Some(reply.as_str()) };
     let raw_bytes = env.convert_byte_array(&bytes).unwrap_or_default();
 
     let res = match current_http() {
         Ok(h) => runtime()
-            .block_on(h.send_attachment(&cid, &text, &fname, raw_bytes, &mime))
+            .block_on(h.send_attachment(&cid, &text, &fname, raw_bytes, &mime, reply_opt))
             .and_then(|v| Ok(serde_json::to_value(v)?))
             .map(ok_json)
             .unwrap_or_else(err_json),
