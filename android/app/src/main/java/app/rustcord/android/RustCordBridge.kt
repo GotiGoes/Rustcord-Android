@@ -123,7 +123,7 @@ object RustCordBridge {
             unwrapUnit(nativeToggleReaction(channelId, messageId, emoji, add))
         }
 
-    suspend fun triggerTyping(channelId: String) = withContext(Dispatchers.IO) {
+    suspend fun triggerTyping(channelId: String): Unit = withContext(Dispatchers.IO) {
         nativeTriggerTyping(channelId)
     }
 

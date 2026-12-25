@@ -117,10 +117,10 @@ async fn run_session(
         }
     };
     if let Ok(ua) = HeaderValue::from_str(fingerprint::USER_AGENT) {
-        req.headers_mut().insert("User-Agent", ua);
+        req.headers_mut().insert("user-agent", ua);
     }
     req.headers_mut()
-        .insert("Origin", HeaderValue::from_static("https://discord.com"));
+        .insert("origin", HeaderValue::from_static("https://discord.com"));
 
     let (ws_stream, _) = match tokio::time::timeout(
         Duration::from_secs(20),

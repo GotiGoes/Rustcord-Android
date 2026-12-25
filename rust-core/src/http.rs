@@ -52,26 +52,26 @@ impl DiscordHttp {
             HeaderValue::from_static(fingerprint::USER_AGENT),
         );
         h.insert(
-            "X-Super-Properties",
+            "x-super-properties",
             HeaderValue::from_str(&fingerprint::super_properties_base64())?,
         );
         h.insert(
-            "X-Discord-Locale",
+            "x-discord-locale",
             HeaderValue::from_str(&fingerprint::current_locale())?,
         );
         let tz = fingerprint::current_timezone();
         if !tz.is_empty() {
             if let Ok(v) = HeaderValue::from_str(&tz) {
-                h.insert("X-Discord-Timezone", v);
+                h.insert("x-discord-timezone", v);
             }
         }
         h.insert(
-            "X-Debug-Options",
+            "x-debug-options",
             HeaderValue::from_static(fingerprint::DEBUG_OPTIONS),
         );
-        h.insert("Origin", HeaderValue::from_static("https://discord.com"));
+        h.insert("origin", HeaderValue::from_static("https://discord.com"));
         h.insert(
-            "Referer",
+            "referer",
             HeaderValue::from_static("https://discord.com/channels/@me"),
         );
         Ok(h)

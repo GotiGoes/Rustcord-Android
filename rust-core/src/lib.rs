@@ -61,6 +61,9 @@ fn to_jstring(env: &JNIEnv, s: &str) -> jstring {
 }
 
 fn get_string(env: &mut JNIEnv, input: JString) -> String {
+    if input.is_null() {
+        return String::new();
+    }
     env.get_string(&input)
         .map(|s| s.into())
         .unwrap_or_default()
@@ -85,6 +88,7 @@ pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeInit(
             .with_max_level(log::LevelFilter::Info)
             .with_tag("RustCord"),
     );
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let _ = runtime();
     let _ = core_state();
 }
@@ -291,7 +295,7 @@ pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeSendAttach
     let text = get_string(&mut env, content);
     let fname = get_string(&mut env, filename);
     let mime = get_string(&mut env, mime_type);
-    let raw_bytes = env.convert_byte_array(bytes).unwrap_or_default();
+    let raw_bytes = env.convert_byte_array(&bytes).unwrap_or_default();
 
     let res = match current_http() {
         Ok(h) => runtime()
