@@ -677,14 +677,14 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         }
         _state.update { it.copy(showInboxSheet = false) }
         if (!guildId.isNullOrBlank()) {
-            _state.update { it.copy(selectedGuildId = guildId, isLoadingChannels = true) }
+            _state.update { it.copy(selectedGuildId = guildId, loadingGuildId = guildId) }
             viewModelScope.launch {
                 RustCordBridge.getGuildChannels(guildId)
                     .onSuccess { fetched ->
                         _state.update { s ->
                             s.copy(
                                 guildChannels = s.guildChannels + (guildId to fetched),
-                                isLoadingChannels = false
+                                loadingGuildId = if (s.loadingGuildId == guildId) null else s.loadingGuildId
                             )
                         }
                         val target = fetched.firstOrNull { it.id == channelId }
@@ -692,7 +692,9 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                         if (target != null) selectChannel(target)
                     }
                     .onFailure {
-                        _state.update { it.copy(isLoadingChannels = false) }
+                        _state.update { s ->
+                            s.copy(loadingGuildId = if (s.loadingGuildId == guildId) null else s.loadingGuildId)
+                        }
                     }
             }
         }
