@@ -1,6 +1,8 @@
 package app.rustcord.android
 
 import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
@@ -134,7 +136,66 @@ class TokenStorage(context: Context) {
         settingsPrefs.edit().putBoolean("auto_mute_voice_join", enabled).apply()
     }
 
+    fun loadBookmarks(): List<BookmarkedMessage> {
+        val raw = settingsPrefs.getString("bookmarks_json", null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                BookmarkedMessage(
+                    messageId = o.optString("messageId"),
+                    channelId = o.optString("channelId"),
+                    channelName = o.optString("channelName"),
+                    guildId = o.optString("guildId").takeIf { it.isNotBlank() },
+                    authorName = o.optString("authorName"),
+                    authorAvatarUrl = o.optString("authorAvatarUrl").takeIf { it.isNotBlank() },
+                    content = o.optString("content"),
+                    timestamp = o.optString("timestamp")
+                )
+            }
+        }.getOrElse { emptyList() }
+    }
+
+    fun saveBookmarks(list: List<BookmarkedMessage>) {
+        val arr = JSONArray()
+        list.take(100).forEach { b ->
+            arr.put(
+                JSONObject().apply {
+                    put("messageId", b.messageId)
+                    put("channelId", b.channelId)
+                    put("channelName", b.channelName)
+                    put("guildId", b.guildId ?: "")
+                    put("authorName", b.authorName)
+                    put("authorAvatarUrl", b.authorAvatarUrl ?: "")
+                    put("content", b.content)
+                    put("timestamp", b.timestamp)
+                }
+            )
+        }
+        settingsPrefs.edit().putString("bookmarks_json", arr.toString()).apply()
+    }
+
+    fun loadRecentEmojis(): List<String> {
+        val raw = settingsPrefs.getString("recent_emojis", null)
+        if (raw.isNullOrBlank()) {
+            return listOf("😂", "🔥", "❤️", "👍", "😭", "💀", "✨", "🎉", "👀", "🤝", "🙏", "😎")
+        }
+        return raw.split(",").filter { it.isNotBlank() }.take(18)
+    }
+
+    fun saveRecentEmojis(list: List<String>) {
+        settingsPrefs.edit().putString("recent_emojis", list.distinct().take(18).joinToString(",")).apply()
+    }
+
     fun resetSettings() {
+        val savedBookmarks = settingsPrefs.getString("bookmarks_json", null)
+        val savedEmojis = settingsPrefs.getString("recent_emojis", null)
         settingsPrefs.edit().clear().apply()
+        if (savedBookmarks != null || savedEmojis != null) {
+            settingsPrefs.edit().apply {
+                if (savedBookmarks != null) putString("bookmarks_json", savedBookmarks)
+                if (savedEmojis != null) putString("recent_emojis", savedEmojis)
+            }.apply()
+        }
     }
 }

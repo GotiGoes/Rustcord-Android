@@ -61,6 +61,8 @@ fun MainScreen(
     var composerText by remember { mutableStateOf("") }
     var showEmojiBar by remember { mutableStateOf(false) }
     var showFormatBar by remember { mutableStateOf(false) }
+    var showComposerEmojiPicker by remember { mutableStateOf(false) }
+    var reactionEmojiPickerTarget by remember { mutableStateOf<DiscordMessage?>(null) }
     var selectedMessageForMenu by remember { mutableStateOf<DiscordMessage?>(null) }
     var messagePendingDelete by remember { mutableStateOf<DiscordMessage?>(null) }
     var lightboxImageUrl by remember { mutableStateOf<String?>(null) }
@@ -246,6 +248,20 @@ fun MainScreen(
                         }
                     },
                     actions = {
+                        IconButton(onClick = { viewModel.openInboxSheet() }) {
+                            Box {
+                                Icon(Icons.Rounded.Inbox, contentDescription = "Inbox")
+                                if (state.mentionsInbox.isNotEmpty() || state.unreadChannelIds.isNotEmpty()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .align(Alignment.TopEnd)
+                                            .clip(CircleShape)
+                                            .background(if (state.mentionsInbox.isNotEmpty()) RustCordColors.Dnd else LocalRustCordPalette.current.blurple)
+                                    )
+                                }
+                            }
+                        }
                         if (state.selectedGuildId != null) {
                             IconButton(onClick = { viewModel.openSearchSheet() }) {
                                 Icon(Icons.Rounded.Search, contentDescription = "Search server")
@@ -568,14 +584,27 @@ fun MainScreen(
                     }
                 }
 
-                // Quick Emoji Bar
+                // Quick Emoji Bar (recent emojis + full categorized picker button)
                 if (showEmojiBar && state.selectedChannel != null) {
                     Surface(color = LocalRustCordPalette.current.elevatedBg, modifier = Modifier.fillMaxWidth()) {
                         LazyRow(
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            items(listOf("😂", "🔥", "❤️", "👍", "😭", "💀", "✨", "🎉", "👀", "🤝", "🙏", "😎", "🤔", "💯")) { em ->
+                            item(key = "open_full_emoji_picker") {
+                                AssistChip(
+                                    onClick = {
+                                        showEmojiBar = false
+                                        showComposerEmojiPicker = true
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Rounded.AddReaction, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    },
+                                    label = { Text("All", fontSize = 12.sp) }
+                                )
+                            }
+                            items(state.recentEmojis.ifEmpty { listOf("😂", "🔥", "❤️", "👍", "😭", "💀", "✨", "🎉") }) { em ->
                                 Text(
                                     text = em,
                                     fontSize = 22.sp,
@@ -584,6 +613,7 @@ fun MainScreen(
                                         .clickable {
                                             composerText += em
                                             if (state.editingMessage == null) channelDrafts[state.selectedChannel.id] = composerText
+                                            viewModel.recordEmojiUsed(em)
                                         }
                                         .padding(6.dp)
                                 )
@@ -613,6 +643,35 @@ fun MainScreen(
                                 fontSize = 12.sp,
                                 modifier = Modifier.weight(1f)
                             )
+                            if (state.replyingTo != null && state.editingMessage == null) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (state.replyPing) LocalRustCordPalette.current.blurple.copy(alpha = 0.25f) else LocalRustCordPalette.current.inputBg,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { viewModel.toggleReplyPing() }
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.AlternateEmail,
+                                            contentDescription = "Toggle reply ping",
+                                            tint = if (state.replyPing) LocalRustCordPalette.current.blurple else RustCordColors.TextMuted,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Spacer(Modifier.width(3.dp))
+                                        Text(
+                                            text = if (state.replyPing) "ON" else "OFF",
+                                            color = if (state.replyPing) LocalRustCordPalette.current.textPrimary else RustCordColors.TextMuted,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.width(6.dp))
+                            }
                             IconButton(
                                 onClick = {
                                     val wasEditing = state.editingMessage != null
@@ -773,20 +832,36 @@ fun MainScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 8.dp)
                 ) {
-                    listOf("👍", "❤️", "😂", "🔥", "😮", "😢").forEach { emoji ->
+                    listOf("👍", "❤️", "😂", "🔥", "😮").forEach { emoji ->
                         Surface(
                             shape = CircleShape,
                             color = LocalRustCordPalette.current.inputBg,
                             modifier = Modifier
                                 .size(44.dp)
                                 .clickable {
-                                    viewModel.toggleReaction(msg, emoji, false)
+                                    viewModel.recordEmojiUsed(emoji)
+                                    val alreadyMine = msg.reactions.any { it.emojiName == emoji && it.me }
+                                    viewModel.toggleReaction(msg, emoji, alreadyMine)
                                     selectedMessageForMenu = null
                                 }
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Text(emoji, fontSize = 20.sp)
                             }
+                        }
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = LocalRustCordPalette.current.inputBg,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clickable {
+                                reactionEmojiPickerTarget = msg
+                                selectedMessageForMenu = null
+                            }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.AddReaction, contentDescription = "More reactions", tint = LocalRustCordPalette.current.textPrimary, modifier = Modifier.size(20.dp))
                         }
                     }
                 }
@@ -820,6 +895,14 @@ fun MainScreen(
                         clipboard.setText(AnnotatedString(msg.id))
                         selectedMessageForMenu = null
                     }
+                }
+                val isBookmarked = state.bookmarkedMessages.any { it.messageId == msg.id }
+                SheetActionRow(
+                    if (isBookmarked) Icons.Rounded.BookmarkRemove else Icons.Rounded.BookmarkAdd,
+                    if (isBookmarked) "Remove Bookmark" else "Bookmark Message"
+                ) {
+                    viewModel.toggleBookmark(msg)
+                    selectedMessageForMenu = null
                 }
                 SheetActionRow(
                     Icons.Rounded.PushPin,
@@ -960,7 +1043,7 @@ fun MainScreen(
                                             )
                                             Spacer(Modifier.width(8.dp))
                                             Text(
-                                                formatLocalTimestamp(hit.timestamp),
+                                                formatLocalTimestamp(hit.timestamp, use24Hour = state.use24HourTime),
                                                 color = RustCordColors.TextMuted,
                                                 fontSize = 11.sp
                                             )
@@ -1066,6 +1149,42 @@ fun MainScreen(
                 viewModel.inspectUser(u)
             },
             onMentionUser = { u -> appendToComposer("<@${u.id}> ") }
+        )
+    }
+
+    if (state.showInboxSheet) {
+        InboxSheet(
+            state = state,
+            onDismiss = { viewModel.closeInboxSheet() },
+            onJumpToChannel = { cid, gid -> viewModel.jumpToChannelById(cid, gid) },
+            onMarkAllRead = { viewModel.markAllChannelsRead() },
+            onRemoveBookmark = { mid -> viewModel.removeBookmark(mid) }
+        )
+    }
+
+    if (showComposerEmojiPicker && state.selectedChannel != null) {
+        EmojiPickerSheet(
+            title = "Insert Emoji",
+            recentEmojis = state.recentEmojis,
+            onSelectEmoji = { em ->
+                composerText += em
+                if (state.editingMessage == null) channelDrafts[state.selectedChannel.id] = composerText
+                viewModel.recordEmojiUsed(em)
+            },
+            onDismiss = { showComposerEmojiPicker = false }
+        )
+    }
+
+    reactionEmojiPickerTarget?.let { targetMsg ->
+        EmojiPickerSheet(
+            title = "Add Reaction",
+            recentEmojis = state.recentEmojis,
+            onSelectEmoji = { em ->
+                viewModel.recordEmojiUsed(em)
+                val alreadyMine = targetMsg.reactions.any { it.emojiName == em && it.me }
+                viewModel.toggleReaction(targetMsg, em, alreadyMine)
+            },
+            onDismiss = { reactionEmojiPickerTarget = null }
         )
     }
 
@@ -1713,8 +1832,29 @@ private fun MessageRow(
                 }
 
                 if (message.content.isNotBlank()) {
-                    val annotated = remember(message.content, message.editedTimestamp, userLookup, channelLookup) {
-                        buildDiscordMarkdown(message.content, message.editedTimestamp != null, userLookup, channelLookup)
+                    val accentColor = LocalRustCordPalette.current.blurple
+                    var revealedSpoilers by remember(message.id) { mutableStateOf(emptySet<Int>()) }
+                    val annotated = remember(
+                        message.content,
+                        message.editedTimestamp,
+                        userLookup,
+                        channelLookup,
+                        use24HourTime,
+                        accentColor,
+                        revealedSpoilers
+                    ) {
+                        buildDiscordMarkdown(
+                            raw = message.content,
+                            edited = message.editedTimestamp != null,
+                            userLookup = userLookup,
+                            channelLookup = channelLookup,
+                            use24Hour = use24HourTime,
+                            accentColor = accentColor,
+                            revealedSpoilers = revealedSpoilers,
+                            onToggleSpoiler = { idx ->
+                                revealedSpoilers = if (idx in revealedSpoilers) revealedSpoilers - idx else revealedSpoilers + idx
+                            }
+                        )
                     }
                     Text(
                         text = annotated,

@@ -20,14 +20,15 @@ object RustCordBridge {
     @JvmStatic private external fun nativeGetDmChannels(): String
     @JvmStatic private external fun nativeGetMessages(channelId: String, beforeId: String): String
     @JvmStatic private external fun nativeGetPinnedMessages(channelId: String): String
-    @JvmStatic private external fun nativeSendMessage(channelId: String, content: String, replyToId: String): String
+    @JvmStatic private external fun nativeSendMessage(channelId: String, content: String, replyToId: String, pingReply: Boolean): String
     @JvmStatic private external fun nativeSendAttachment(
         channelId: String,
         content: String,
         filename: String,
         bytes: ByteArray,
         mimeType: String,
-        replyToId: String
+        replyToId: String,
+        pingReply: Boolean
     ): String
     @JvmStatic private external fun nativeEditMessage(channelId: String, messageId: String, content: String): String
     @JvmStatic private external fun nativeDeleteMessage(channelId: String, messageId: String): String
@@ -101,9 +102,14 @@ object RustCordBridge {
             unwrapArray(nativeGetPinnedMessages(channelId)).map { DiscordParsers.parseMessages(it) }
         }
 
-    suspend fun sendMessage(channelId: String, content: String, replyToId: String = ""): Result<DiscordMessage> =
+    suspend fun sendMessage(
+        channelId: String,
+        content: String,
+        replyToId: String = "",
+        pingReply: Boolean = true
+    ): Result<DiscordMessage> =
         withContext(Dispatchers.IO) {
-            unwrapObject(nativeSendMessage(channelId, content, replyToId)).map { DiscordParsers.parseMessage(it) }
+            unwrapObject(nativeSendMessage(channelId, content, replyToId, pingReply)).map { DiscordParsers.parseMessage(it) }
         }
 
     suspend fun sendAttachment(
@@ -112,9 +118,10 @@ object RustCordBridge {
         filename: String,
         bytes: ByteArray,
         mimeType: String,
-        replyToId: String = ""
+        replyToId: String = "",
+        pingReply: Boolean = true
     ): Result<DiscordMessage> = withContext(Dispatchers.IO) {
-        unwrapObject(nativeSendAttachment(channelId, content, filename, bytes, mimeType, replyToId))
+        unwrapObject(nativeSendAttachment(channelId, content, filename, bytes, mimeType, replyToId, pingReply))
             .map { DiscordParsers.parseMessage(it) }
     }
 

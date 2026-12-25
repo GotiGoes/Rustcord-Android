@@ -281,6 +281,7 @@ pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeSendMessag
     channel_id: JString,
     content: JString,
     reply_to_id: JString,
+    ping_reply: jboolean,
 ) -> jstring {
     let cid = get_string(&mut env, channel_id);
     let text = get_string(&mut env, content);
@@ -288,7 +289,7 @@ pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeSendMessag
     let reply_opt = if reply.is_empty() { None } else { Some(reply.as_str()) };
     let res = match current_http() {
         Ok(h) => runtime()
-            .block_on(h.send_message(&cid, &text, reply_opt))
+            .block_on(h.send_message(&cid, &text, reply_opt, ping_reply != 0))
             .and_then(|v| Ok(serde_json::to_value(v)?))
             .map(ok_json)
             .unwrap_or_else(err_json),
@@ -307,6 +308,7 @@ pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeSendAttach
     bytes: JByteArray,
     mime_type: JString,
     reply_to_id: JString,
+    ping_reply: jboolean,
 ) -> jstring {
     let cid = get_string(&mut env, channel_id);
     let text = get_string(&mut env, content);
@@ -318,7 +320,7 @@ pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeSendAttach
 
     let res = match current_http() {
         Ok(h) => runtime()
-            .block_on(h.send_attachment(&cid, &text, &fname, raw_bytes, &mime, reply_opt))
+            .block_on(h.send_attachment(&cid, &text, &fname, raw_bytes, &mime, reply_opt, ping_reply != 0))
             .and_then(|v| Ok(serde_json::to_value(v)?))
             .map(ok_json)
             .unwrap_or_else(err_json),

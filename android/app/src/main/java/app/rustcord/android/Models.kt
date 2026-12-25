@@ -292,3 +292,25 @@ object DiscordParsers {
     fun parseMessages(arr: JSONArray): List<DiscordMessage> =
         (0 until arr.length()).map { parseMessage(arr.getJSONObject(it)) }
 }
+
+data class BookmarkedMessage(
+    val messageId: String,
+    val channelId: String,
+    val channelName: String,
+    val guildId: String?,
+    val authorName: String,
+    val authorAvatarUrl: String?,
+    val content: String,
+    val timestamp: String
+)
+
+data class InboxMention(
+    val messageId: String,
+    val channelId: String,
+    val channelName: String,
+    val guildId: String? = null,
+    val authorName: String,
+    val authorAvatarUrl: String?,
+    val content: String,
+    val timestamp: String
+)

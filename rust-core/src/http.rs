@@ -271,6 +271,7 @@ impl DiscordHttp {
         channel_id: &str,
         content: &str,
         reply_to_id: Option<&str>,
+        ping_reply: bool,
     ) -> Result<Message> {
         let path = format!("/channels/{}/messages", channel_id);
         let mut payload = json!({
@@ -282,6 +283,9 @@ impl DiscordHttp {
                 payload["message_reference"] = json!({
                     "message_id": ref_id,
                     "fail_if_not_exists": false
+                });
+                payload["allowed_mentions"] = json!({
+                    "replied_user": ping_reply
                 });
             }
         }
@@ -297,6 +301,7 @@ impl DiscordHttp {
         bytes: Vec<u8>,
         mime_type: &str,
         reply_to_id: Option<&str>,
+        ping_reply: bool,
     ) -> Result<Message> {
         let url = format!("{}/channels/{}/messages", API_BASE, channel_id);
         let mut payload = json!({
@@ -307,6 +312,9 @@ impl DiscordHttp {
                 payload["message_reference"] = json!({
                     "message_id": ref_id,
                     "fail_if_not_exists": false
+                });
+                payload["allowed_mentions"] = json!({
+                    "replied_user": ping_reply
                 });
             }
         }

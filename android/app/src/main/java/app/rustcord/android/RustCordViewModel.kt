@@ -52,7 +52,12 @@ data class RustCordUiState(
     val isLoadingOlder: Boolean = false,
     val isSending: Boolean = false,
     val replyingTo: DiscordMessage? = null,
+    val replyPing: Boolean = true,
     val editingMessage: DiscordMessage? = null,
+    val showInboxSheet: Boolean = false,
+    val mentionsInbox: List<InboxMention> = emptyList(),
+    val bookmarkedMessages: List<BookmarkedMessage> = emptyList(),
+    val recentEmojis: List<String> = emptyList(),
     val typingUsers: Map<String, Long> = emptyMap(),
     val compactMode: Boolean = false,
     val themeMode: String = "dark",
@@ -117,7 +122,9 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
             showMediaPreviews = storage.isShowMediaPreviews(),
             voiceVadThreshold = storage.getVoiceVadThreshold(),
             voiceBitrateKbps = storage.getVoiceBitrateKbps(),
-            autoMuteOnVoiceJoin = storage.isAutoMuteOnVoiceJoin()
+            autoMuteOnVoiceJoin = storage.isAutoMuteOnVoiceJoin(),
+            bookmarkedMessages = storage.loadBookmarks(),
+            recentEmojis = storage.loadRecentEmojis()
         )
     )
     val state: StateFlow<RustCordUiState> = _state.asStateFlow()
@@ -150,7 +157,9 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         showMediaPreviews = storage.isShowMediaPreviews(),
         voiceVadThreshold = storage.getVoiceVadThreshold(),
         voiceBitrateKbps = storage.getVoiceBitrateKbps(),
-        autoMuteOnVoiceJoin = storage.isAutoMuteOnVoiceJoin()
+        autoMuteOnVoiceJoin = storage.isAutoMuteOnVoiceJoin(),
+        bookmarkedMessages = storage.loadBookmarks(),
+        recentEmojis = storage.loadRecentEmojis()
     )
 
     init {
@@ -339,6 +348,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                 isLoadingMessages = cached == null,
                 isLoadingOlder = false,
                 unreadChannelIds = it.unreadChannelIds - channel.id,
+                mentionsInbox = it.mentionsInbox.filterNot { m -> m.channelId == channel.id },
                 replyingTo = null,
                 editingMessage = null,
                 typingUsers = emptyMap()
@@ -584,7 +594,11 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun startReply(message: DiscordMessage) {
-        _state.update { it.copy(replyingTo = message, editingMessage = null) }
+        _state.update { it.copy(replyingTo = message, replyPing = true, editingMessage = null) }
+    }
+
+    fun toggleReplyPing() {
+        _state.update { it.copy(replyPing = !it.replyPing) }
     }
 
     fun startEdit(message: DiscordMessage) {
@@ -593,6 +607,95 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
 
     fun cancelComposerMode() {
         _state.update { it.copy(replyingTo = null, editingMessage = null) }
+    }
+
+    fun openInboxSheet() {
+        _state.update { it.copy(showInboxSheet = true) }
+    }
+
+    fun closeInboxSheet() {
+        _state.update { it.copy(showInboxSheet = false) }
+    }
+
+    fun markAllChannelsRead() {
+        _state.update { it.copy(unreadChannelIds = emptySet(), mentionsInbox = emptyList()) }
+    }
+
+    fun toggleBookmark(message: DiscordMessage) {
+        val cur = _state.value
+        val exists = cur.bookmarkedMessages.any { it.messageId == message.id }
+        val next = if (exists) {
+            cur.bookmarkedMessages.filterNot { it.messageId == message.id }
+        } else {
+            val chName = cur.selectedChannel?.displayName
+                ?: cur.dmChannels.firstOrNull { it.id == message.channelId }?.displayName
+                ?: cur.guildChannels.values.flatten().firstOrNull { it.id == message.channelId }?.displayName
+                ?: "channel"
+            val item = BookmarkedMessage(
+                messageId = message.id,
+                channelId = message.channelId,
+                channelName = chName,
+                guildId = cur.selectedChannel?.guildId,
+                authorName = message.author.displayName,
+                authorAvatarUrl = message.author.avatarUrl,
+                content = message.content.ifBlank { "[Attachment]" },
+                timestamp = message.timestamp
+            )
+            listOf(item) + cur.bookmarkedMessages
+        }
+        storage.saveBookmarks(next)
+        _state.update { it.copy(bookmarkedMessages = next) }
+    }
+
+    fun removeBookmark(messageId: String) {
+        val next = _state.value.bookmarkedMessages.filterNot { it.messageId == messageId }
+        storage.saveBookmarks(next)
+        _state.update { it.copy(bookmarkedMessages = next) }
+    }
+
+    fun recordEmojiUsed(emoji: String) {
+        val next = (listOf(emoji) + _state.value.recentEmojis.filterNot { it == emoji }).take(18)
+        storage.saveRecentEmojis(next)
+        _state.update { it.copy(recentEmojis = next) }
+    }
+
+    fun jumpToChannelById(channelId: String, guildId: String? = null) {
+        val cur = _state.value
+        val dm = cur.dmChannels.firstOrNull { it.id == channelId }
+        if (dm != null) {
+            _state.update { it.copy(selectedGuildId = null, showInboxSheet = false) }
+            selectChannel(dm)
+            return
+        }
+        for ((gid, channels) in cur.guildChannels) {
+            val found = channels.firstOrNull { it.id == channelId }
+            if (found != null) {
+                _state.update { it.copy(selectedGuildId = gid, showInboxSheet = false) }
+                selectChannel(found)
+                return
+            }
+        }
+        _state.update { it.copy(showInboxSheet = false) }
+        if (!guildId.isNullOrBlank()) {
+            _state.update { it.copy(selectedGuildId = guildId, isLoadingChannels = true) }
+            viewModelScope.launch {
+                RustCordBridge.getGuildChannels(guildId)
+                    .onSuccess { fetched ->
+                        _state.update { s ->
+                            s.copy(
+                                guildChannels = s.guildChannels + (guildId to fetched),
+                                isLoadingChannels = false
+                            )
+                        }
+                        val target = fetched.firstOrNull { it.id == channelId }
+                            ?: fetched.firstOrNull { it.isTextLike }
+                        if (target != null) selectChannel(target)
+                    }
+                    .onFailure {
+                        _state.update { it.copy(isLoadingChannels = false) }
+                    }
+            }
+        }
     }
 
     fun onComposerTextChanged(text: String) {
@@ -621,7 +724,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
             val result = if (editing != null) {
                 RustCordBridge.editMessage(targetChannelId, editing.id, trimmed)
             } else {
-                RustCordBridge.sendMessage(targetChannelId, trimmed, replying?.id.orEmpty())
+                RustCordBridge.sendMessage(targetChannelId, trimmed, replying?.id.orEmpty(), s.replyPing)
             }
 
             result
@@ -670,7 +773,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
 
         _state.update { it.copy(isSending = true) }
         viewModelScope.launch {
-            RustCordBridge.sendAttachment(targetChannelId, caption, filename, bytes, mimeType, replyToId)
+            RustCordBridge.sendAttachment(targetChannelId, caption, filename, bytes, mimeType, replyToId, s.replyPing)
                 .onSuccess { msg ->
                     val base = messageCache[targetChannelId].orEmpty()
                     val updated = if (base.any { it.id == msg.id }) base else base + msg
@@ -930,6 +1033,29 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                             (0 until arr.length()).any { i -> arr.optJSONObject(i)?.optString("id") == myId }
                         } == true
                     )
+                val mentionsEveryone = msg.content.contains("@everyone") || msg.content.contains("@here")
+                if (msg.author.id != myId && (mentionsMe || mentionsEveryone)) {
+                    val chName = curState.dmChannels.firstOrNull { it.id == msg.channelId }?.displayName
+                        ?: curState.guildChannels.values.flatten().firstOrNull { it.id == msg.channelId }?.displayName
+                        ?: curState.selectedChannel?.takeIf { it.id == msg.channelId }?.displayName
+                        ?: "channel"
+                    val chGuildId = curState.guildChannels.entries
+                        .firstOrNull { (_, list) -> list.any { it.id == msg.channelId } }?.key
+                        ?: curState.selectedChannel?.takeIf { it.id == msg.channelId }?.guildId
+                    val mentionItem = InboxMention(
+                        messageId = msg.id,
+                        channelId = msg.channelId,
+                        channelName = chName,
+                        guildId = chGuildId,
+                        authorName = msg.author.displayName,
+                        authorAvatarUrl = msg.author.avatarUrl,
+                        content = msg.content.ifBlank { "[Attachment]" },
+                        timestamp = msg.timestamp
+                    )
+                    _state.update { cur ->
+                        cur.copy(mentionsInbox = (listOf(mentionItem) + cur.mentionsInbox.filterNot { it.messageId == msg.id }).take(50))
+                    }
+                }
                 if (msg.author.id != myId &&
                     curState.soundEffectsEnabled &&
                     curState.presenceStatus != "dnd" &&
