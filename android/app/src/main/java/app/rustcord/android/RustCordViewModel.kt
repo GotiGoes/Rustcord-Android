@@ -482,12 +482,21 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             RustCordBridge.togglePin(message.channelId, message.id, !message.pinned)
                 .onSuccess {
-                    _state.update { cur ->
-                        val updated = cur.messages.map {
+                    messageCache[message.channelId]?.let { cached ->
+                        messageCache[message.channelId] = cached.map {
                             if (it.id == message.id) it.copy(pinned = !message.pinned) else it
                         }
-                        messageCache[message.channelId] = updated
-                        cur.copy(messages = updated)
+                    }
+                    _state.update { cur ->
+                        if (cur.selectedChannel?.id == message.channelId) {
+                            cur.copy(
+                                messages = cur.messages.map {
+                                    if (it.id == message.id) it.copy(pinned = !message.pinned) else it
+                                }
+                            )
+                        } else {
+                            cur
+                        }
                     }
                 }
                 .onFailure { err ->
@@ -641,10 +650,15 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             RustCordBridge.deleteMessage(message.channelId, message.id)
                 .onSuccess {
+                    messageCache[message.channelId]?.let { cached ->
+                        messageCache[message.channelId] = cached.filterNot { it.id == message.id }
+                    }
                     _state.update { cur ->
-                        val updated = cur.messages.filterNot { it.id == message.id }
-                        messageCache[message.channelId] = updated
-                        cur.copy(messages = updated)
+                        if (cur.selectedChannel?.id == message.channelId) {
+                            cur.copy(messages = cur.messages.filterNot { it.id == message.id })
+                        } else {
+                            cur
+                        }
                     }
                 }
                 .onFailure { err ->
@@ -907,7 +921,20 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                         val existing = nextMap[cid].orEmpty()
                         nextMap[cid] = existing + participant
                     }
-                    cur.copy(voiceParticipants = nextMap)
+                    val selfLeft = uid == cur.currentUser?.id && cid.isNullOrBlank()
+                    if (selfLeft) {
+                        voiceAudioEngine.stop()
+                        cur.copy(
+                            voiceParticipants = nextMap,
+                            activeVoiceChannel = null,
+                            activeVoiceGuildName = null,
+                            voiceStatus = VoiceStatus.DISCONNECTED,
+                            voiceDaveE2ee = false,
+                            showVoiceSheet = false
+                        )
+                    } else {
+                        cur.copy(voiceParticipants = nextMap)
+                    }
                 }
             }
             "VOICE_SPEAKING" -> {

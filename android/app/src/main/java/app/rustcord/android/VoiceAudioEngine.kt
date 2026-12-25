@@ -123,6 +123,7 @@ class VoiceAudioEngine(private val context: Context) {
             recorder.startRecording()
             while (running.get() && !Thread.currentThread().isInterrupted) {
                 val read = recorder.read(monoBuf, 0, FRAME_SAMPLES_PER_CH)
+                if (read < 0) break
                 if (read != FRAME_SAMPLES_PER_CH) continue
                 if (muted) {
                     hangover = 0

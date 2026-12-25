@@ -8,6 +8,7 @@ use crate::voice_crypto::{
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::net::UdpSocket;
@@ -25,6 +26,7 @@ pub enum VoiceCmd {
 
 #[derive(Default)]
 pub struct VoiceAudioHub {
+    pub active_gen: AtomicU64,
     pub outbound_tx: Mutex<Option<mpsc::UnboundedSender<VoiceCmd>>>,
     pub inbound_rx: Mutex<VecDeque<(u32, Vec<u8>)>>,
 }
@@ -101,6 +103,7 @@ pub fn spawn_voice_session(
 ) -> mpsc::UnboundedSender<VoiceCmd> {
     let (tx, mut rx) = mpsc::unbounded_channel::<VoiceCmd>();
 
+    let my_gen = audio_hub.active_gen.fetch_add(1, Ordering::SeqCst) + 1;
     if let Ok(mut guard) = audio_hub.outbound_tx.lock() {
         *guard = Some(tx.clone());
     }
@@ -252,7 +255,15 @@ pub fn spawn_voice_session(
                 _ = tick_timer.tick() => {
                     // If alone in channel after grace window, enter sole-member waiting mode so UI shows Connected
                     if let Some(sec_time) = secured_at {
-                        if sec_time.elapsed() >= Duration::from_millis(700) && dave.should_wait_for_peer() {
+                        let sole_ready = (sec_time.elapsed() >= Duration::from_millis(700)
+                            && dave.should_wait_for_peer())
+                            || (sec_time.elapsed() >= Duration::from_millis(2500)
+                                && transport.is_some()
+                                && !dave.ready
+                                && !dave.waiting
+                                && !dave.transitioning()
+                                && dave.alone());
+                        if sole_ready {
                             if dave.enter_sole_member_waiting().is_ok() && !connected_announced {
                                 connected_announced = true;
                                 push_event(
@@ -671,6 +682,7 @@ pub fn spawn_voice_session(
                                         if let Ok(uid) = uid_str.parse::<u64>() {
                                             if uid != user_id_u64 && ssrc_val > 0 {
                                                 ssrc_to_user.insert(ssrc_val as u32, uid);
+                                                let _ = dave.connect_users(&[uid]);
                                             }
                                         }
                                     }
@@ -728,17 +740,19 @@ pub fn spawn_voice_session(
             }
         }
 
-        if let Ok(mut guard) = audio_hub.outbound_tx.lock() {
-            *guard = None;
-        }
-        audio_hub.clear_inbound();
-
-        if requested_shutdown || !had_error {
-            push_event(
-                &event_queue,
-                "VOICE_STATUS",
-                json!({ "state": "DISCONNECTED" }),
-            );
+        let is_current = audio_hub.active_gen.load(Ordering::SeqCst) == my_gen;
+        if is_current {
+            if let Ok(mut guard) = audio_hub.outbound_tx.lock() {
+                *guard = None;
+            }
+            audio_hub.clear_inbound();
+            if requested_shutdown || !had_error {
+                push_event(
+                    &event_queue,
+                    "VOICE_STATUS",
+                    json!({ "state": "DISCONNECTED" }),
+                );
+            }
         }
     });
 

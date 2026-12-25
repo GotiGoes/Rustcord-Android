@@ -480,6 +480,7 @@ pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeLeaveVoice
     if let Ok(mut guard) = core_state().lock() {
         let gid = guard.voice_guild_id.take();
         guard.voice_channel_id = None;
+        guard.voice_audio.clear_inbound();
         if let Some(ref tx) = guard.gateway_tx {
             let _ = tx.send(GatewayCmd::VoiceStateUpdate {
                 guild_id: gid,
@@ -499,6 +500,7 @@ pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeUpdateVoic
     self_deaf: jboolean,
 ) {
     if let Ok(guard) = core_state().lock() {
+        guard.voice_audio.set_mute_deaf(self_mute != 0, self_deaf != 0);
         if let Some(ref tx) = guard.gateway_tx {
             let _ = tx.send(GatewayCmd::VoiceStateUpdate {
                 guild_id: guard.voice_guild_id.clone(),

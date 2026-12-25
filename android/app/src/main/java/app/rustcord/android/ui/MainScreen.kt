@@ -1095,8 +1095,10 @@ private fun ServerRailItem(
 
 @Composable
 private fun MessageFeed(
-    channelId: String,
+    channel: DiscordChannel,
     messages: List<DiscordMessage>,
+    userLookup: Map<String, String>,
+    channelLookup: Map<String, String>,
     compactMode: Boolean,
     fontScale: Float,
     showMediaPreviews: Boolean,
@@ -1105,9 +1107,17 @@ private fun MessageFeed(
     onLongPressMessage: (DiscordMessage) -> Unit,
     onToggleReaction: (DiscordMessage, DiscordReaction) -> Unit,
     onImageClick: (String) -> Unit,
-    onVideoClick: (String, String) -> Unit
+    onVideoClick: (String, String) -> Unit,
+    onUserClick: (DiscordUser) -> Unit
 ) {
+    val channelId = channel.id
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val showJumpToBottom by remember(messages.size) {
+        derivedStateOf {
+            messages.size > 8 && listState.firstVisibleItemIndex < (messages.size - 8).coerceAtLeast(0)
+        }
+    }
 
     var prevSize by remember(channelId) { mutableIntStateOf(0) }
     var prevFirstId by remember(channelId) { mutableStateOf<String?>(null) }

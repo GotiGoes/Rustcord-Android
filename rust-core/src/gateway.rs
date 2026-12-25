@@ -41,6 +41,7 @@ struct PendingVoice {
     session_id: Option<String>,
     token: Option<String>,
     endpoint: Option<String>,
+    active_key: Option<(String, String, String, String, String)>,
     voice_tx: Option<mpsc::UnboundedSender<VoiceCmd>>,
 }
 
@@ -49,6 +50,7 @@ impl PendingVoice {
         if let Some(vtx) = self.voice_tx.take() {
             let _ = vtx.send(VoiceCmd::Shutdown);
         }
+        self.active_key = None;
         self.session_id = None;
         self.token = None;
         self.endpoint = None;
@@ -313,6 +315,11 @@ async fn run_session(
                                 || pending_voice.desired_guild_id != guild_id;
                             if changing_channel {
                                 pending_voice.shutdown_transport();
+                            } else if let Some(ref vtx) = pending_voice.voice_tx {
+                                let _ = vtx.send(VoiceCmd::SetMuteDeaf {
+                                    self_mute,
+                                    self_deaf,
+                                });
                             }
                             pending_voice.desired_guild_id = guild_id.clone();
                             pending_voice.desired_channel_id = channel_id.clone();
@@ -664,6 +671,16 @@ fn maybe_start_voice(
         return;
     };
 
+    let new_key = (
+        gid.clone(),
+        cid.clone(),
+        sid.clone(),
+        tok.clone(),
+        ep.clone(),
+    );
+    if pending.voice_tx.is_some() && pending.active_key.as_ref() == Some(&new_key) {
+        return;
+    }
     if let Some(old) = pending.voice_tx.take() {
         let _ = old.send(VoiceCmd::Shutdown);
     }
@@ -681,5 +698,6 @@ fn maybe_start_voice(
         Arc::clone(event_queue),
         Arc::clone(audio_hub),
     );
+    pending.active_key = Some(new_key);
     pending.voice_tx = Some(tx);
 }

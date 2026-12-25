@@ -299,7 +299,7 @@ impl DaveManager {
             .epoch()
             .map(|e| e.as_u64() == 0)
             .unwrap_or(false);
-        if !at_epoch_zero {
+        if self.session.group().is_some() && !at_epoch_zero {
             self.reinitialize()?;
         }
         self.pending = None;
