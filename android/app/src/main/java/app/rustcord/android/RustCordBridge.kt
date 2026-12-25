@@ -35,6 +35,13 @@ object RustCordBridge {
     @JvmStatic private external fun nativeTriggerTyping(channelId: String): String
     @JvmStatic private external fun nativeUpdatePresence(status: String, customText: String)
     @JvmStatic private external fun nativeSearchMessages(guildId: String, query: String): String
+    @JvmStatic private external fun nativeJoinVoice(guildId: String, channelId: String, selfMute: Boolean, selfDeaf: Boolean)
+    @JvmStatic private external fun nativeLeaveVoice()
+    @JvmStatic private external fun nativeUpdateVoiceState(selfMute: Boolean, selfDeaf: Boolean)
+    @JvmStatic private external fun nativeOpenDm(recipientId: String): String
+    @JvmStatic private external fun nativeTogglePin(channelId: String, messageId: String, pin: Boolean): String
+    @JvmStatic private external fun nativeSendVoiceOpus(opus: ByteArray)
+    @JvmStatic private external fun nativePollVoiceAudio(): ByteArray
 
     private fun unwrapObject(raw: String): Result<JSONObject> = runCatching {
         val obj = JSONObject(raw)
@@ -138,4 +145,33 @@ object RustCordBridge {
         withContext(Dispatchers.IO) {
             unwrapArray(nativeSearchMessages(guildId, query)).map { DiscordParsers.parseMessages(it) }
         }
+
+    fun joinVoice(guildId: String, channelId: String, selfMute: Boolean, selfDeaf: Boolean) {
+        nativeJoinVoice(guildId, channelId, selfMute, selfDeaf)
+    }
+
+    fun leaveVoice() {
+        nativeLeaveVoice()
+    }
+
+    fun updateVoiceState(selfMute: Boolean, selfDeaf: Boolean) {
+        nativeUpdateVoiceState(selfMute, selfDeaf)
+    }
+
+    suspend fun openDm(recipientId: String): Result<DiscordChannel> = withContext(Dispatchers.IO) {
+        unwrapObject(nativeOpenDm(recipientId)).map { obj ->
+            DiscordParsers.parseChannels(JSONArray().put(obj)).first()
+        }
+    }
+
+    suspend fun togglePin(channelId: String, messageId: String, pin: Boolean): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            unwrapUnit(nativeTogglePin(channelId, messageId, pin))
+        }
+
+    fun sendVoiceOpus(opus: ByteArray) {
+        nativeSendVoiceOpus(opus)
+    }
+
+    fun pollVoiceAudio(): ByteArray = nativePollVoiceAudio()
 }

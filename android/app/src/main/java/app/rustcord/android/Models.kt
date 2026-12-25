@@ -142,6 +142,17 @@ data class DiscordMessage(
     val referencedMessage: ReferencedMessage?
 )
 
+data class VoiceParticipant(
+    val userId: String,
+    val channelId: String,
+    val guildId: String?,
+    val displayName: String,
+    val avatarUrl: String?,
+    val selfMute: Boolean = false,
+    val selfDeaf: Boolean = false,
+    val speaking: Boolean = false
+)
+
 object DiscordParsers {
     private fun JSONObject.optStr(key: String): String? =
         if (has(key) && !isNull(key)) optString(key) else null

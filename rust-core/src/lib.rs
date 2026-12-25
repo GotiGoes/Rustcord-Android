@@ -4,11 +4,14 @@ mod fingerprint;
 mod gateway;
 mod http;
 mod model;
+mod voice;
+mod voice_crypto;
 
 use gateway::GatewayCmd;
 use http::DiscordHttp;
 use jni::objects::{JByteArray, JClass, JString};
-use jni::sys::{jboolean, jstring};
+use jni::sys::{jboolean, jbyteArray, jstring};
+use voice::VoiceAudioHub;
 use jni::JNIEnv;
 use model::UiGatewayEvent;
 use once_cell::sync::OnceCell;
@@ -21,6 +24,9 @@ struct AppCore {
     http: Option<DiscordHttp>,
     gateway_tx: Option<UnboundedSender<GatewayCmd>>,
     events: Arc<Mutex<Vec<UiGatewayEvent>>>,
+    voice_audio: Arc<VoiceAudioHub>,
+    voice_guild_id: Option<String>,
+    voice_channel_id: Option<String>,
 }
 
 static RUNTIME: OnceCell<Runtime> = OnceCell::new();
@@ -42,6 +48,9 @@ fn core_state() -> &'static Mutex<AppCore> {
             http: None,
             gateway_tx: None,
             events: Arc::new(Mutex::new(Vec::new())),
+            voice_audio: Arc::new(VoiceAudioHub::default()),
+            voice_guild_id: None,
+            voice_channel_id: None,
         })
     })
 }
@@ -129,7 +138,11 @@ pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeConnect(
             q.clear();
         }
         let events_arc = Arc::clone(&guard.events);
-        let tx = runtime().block_on(async { gateway::spawn_gateway(token_str, events_arc) });
+        let audio_arc = Arc::clone(&guard.voice_audio);
+        audio_arc.clear_inbound();
+        let tx = runtime().block_on(async { gateway::spawn_gateway(token_str, events_arc, audio_arc) });
+        guard.voice_guild_id = None;
+        guard.voice_channel_id = None;
         guard.http = Some(http);
         guard.gateway_tx = Some(tx);
     }
@@ -147,6 +160,9 @@ pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeDisconnect
         if let Some(tx) = guard.gateway_tx.take() {
             let _ = tx.send(GatewayCmd::Shutdown);
         }
+        guard.voice_guild_id = None;
+        guard.voice_channel_id = None;
+        guard.voice_audio.clear_inbound();
         guard.http = None;
         if let Ok(mut q) = guard.events.lock() {
             q.clear();
@@ -428,4 +444,133 @@ pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeSearchMess
         Err(e) => err_json(e),
     };
     to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeJoinVoice(
+    mut env: JNIEnv,
+    _class: JClass,
+    guild_id: JString,
+    channel_id: JString,
+    self_mute: jboolean,
+    self_deaf: jboolean,
+) {
+    let gid = get_string(&mut env, guild_id);
+    let cid = get_string(&mut env, channel_id);
+    if let Ok(mut guard) = core_state().lock() {
+        guard.voice_guild_id = if gid.is_empty() { None } else { Some(gid.clone()) };
+        guard.voice_channel_id = if cid.is_empty() { None } else { Some(cid.clone()) };
+        guard.voice_audio.set_mute_deaf(self_mute != 0, self_deaf != 0);
+        if let Some(ref tx) = guard.gateway_tx {
+            let _ = tx.send(GatewayCmd::VoiceStateUpdate {
+                guild_id: guard.voice_guild_id.clone(),
+                channel_id: guard.voice_channel_id.clone(),
+                self_mute: self_mute != 0,
+                self_deaf: self_deaf != 0,
+            });
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeLeaveVoice(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    if let Ok(mut guard) = core_state().lock() {
+        let gid = guard.voice_guild_id.take();
+        guard.voice_channel_id = None;
+        if let Some(ref tx) = guard.gateway_tx {
+            let _ = tx.send(GatewayCmd::VoiceStateUpdate {
+                guild_id: gid,
+                channel_id: None,
+                self_mute: false,
+                self_deaf: false,
+            });
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeUpdateVoiceState(
+    _env: JNIEnv,
+    _class: JClass,
+    self_mute: jboolean,
+    self_deaf: jboolean,
+) {
+    if let Ok(guard) = core_state().lock() {
+        if let Some(ref tx) = guard.gateway_tx {
+            let _ = tx.send(GatewayCmd::VoiceStateUpdate {
+                guild_id: guard.voice_guild_id.clone(),
+                channel_id: guard.voice_channel_id.clone(),
+                self_mute: self_mute != 0,
+                self_deaf: self_deaf != 0,
+            });
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeOpenDm(
+    mut env: JNIEnv,
+    _class: JClass,
+    recipient_id: JString,
+) -> jstring {
+    let rid = get_string(&mut env, recipient_id);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.open_dm(&rid))
+            .and_then(|v| Ok(serde_json::to_value(v)?))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeTogglePin(
+    mut env: JNIEnv,
+    _class: JClass,
+    channel_id: JString,
+    message_id: JString,
+    pin: jboolean,
+) -> jstring {
+    let cid = get_string(&mut env, channel_id);
+    let mid = get_string(&mut env, message_id);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.toggle_pin(&cid, &mid, pin != 0))
+            .map(|_| ok_json(Value::Null))
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeSendVoiceOpus(
+    env: JNIEnv,
+    _class: JClass,
+    opus: JByteArray,
+) {
+    if let Ok(bytes) = env.convert_byte_array(&opus) {
+        if let Ok(guard) = core_state().lock() {
+            guard.voice_audio.send_opus(bytes);
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativePollVoiceAudio(
+    env: JNIEnv,
+    _class: JClass,
+) -> jbyteArray {
+    let packed = core_state()
+        .lock()
+        .map(|g| g.voice_audio.drain_inbound_packed())
+        .unwrap_or_default();
+    env.byte_array_from_slice(&packed)
+        .map(|arr| arr.into_raw())
+        .unwrap_or(std::ptr::null_mut())
 }

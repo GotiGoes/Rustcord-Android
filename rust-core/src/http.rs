@@ -394,6 +394,24 @@ impl DiscordHttp {
         Ok(())
     }
 
+    pub async fn open_dm(&self, recipient_id: &str) -> Result<Channel> {
+        let v = self
+            .request_json(
+                Method::POST,
+                "/users/@me/channels",
+                Some(json!({ "recipient_id": recipient_id })),
+            )
+            .await?;
+        Ok(serde_json::from_value(v)?)
+    }
+
+    pub async fn toggle_pin(&self, channel_id: &str, message_id: &str, pin: bool) -> Result<()> {
+        let path = format!("/channels/{}/pins/{}", channel_id, message_id);
+        let method = if pin { Method::PUT } else { Method::DELETE };
+        let _ = self.request_json(method, &path, None).await?;
+        Ok(())
+    }
+
     pub async fn trigger_typing(&self, channel_id: &str) -> Result<()> {
         let path = format!("/channels/{}/typing", channel_id);
         let _ = self.request_json(Method::POST, &path, Some(json!({}))).await?;

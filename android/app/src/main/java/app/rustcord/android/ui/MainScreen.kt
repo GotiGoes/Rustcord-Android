@@ -1,6 +1,8 @@
 package app.rustcord.android.ui
 
+import android.Manifest
 import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -79,6 +81,10 @@ fun MainScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
+        if (state.editingMessage != null) {
+            viewModel.reportError("Finish or cancel editing before attaching a file.")
+            return@rememberLauncherForActivityResult
+        }
         val captionToSend = composerText.trim()
         scope.launch {
             val maxBytes = 25L * 1024L * 1024L
@@ -134,6 +140,16 @@ fun MainScreen(
         }
     }
 
+    var pendingVoiceChannel by remember { mutableStateOf<DiscordChannel?>(null) }
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        pendingVoiceChannel?.let { ch ->
+            viewModel.joinVoiceChannel(ch)
+            pendingVoiceChannel = null
+        }
+    }
+
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
@@ -147,9 +163,21 @@ fun MainScreen(
                     onSelectGuild = { viewModel.selectGuild(it) },
                     onToggleCategory = { viewModel.toggleCategoryCollapse(it) },
                     onSelectChannel = { ch ->
-                        viewModel.selectChannel(ch)
+                        if (ch.isVoice) {
+                            pendingVoiceChannel = ch
+                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        } else {
+                            viewModel.selectChannel(ch)
+                        }
                         scope.launch { drawerState.close() }
                     },
+                    onOpenVoiceRoom = {
+                        scope.launch { drawerState.close() }
+                        viewModel.openVoiceSheet()
+                    },
+                    onToggleVoiceMute = { viewModel.toggleVoiceMute() },
+                    onToggleVoiceDeaf = { viewModel.toggleVoiceDeaf() },
+                    onLeaveVoice = { viewModel.leaveVoiceChannel() },
                     onOpenSettings = {
                         scope.launch { drawerState.close() }
                         onOpenSettings()
@@ -208,6 +236,9 @@ fun MainScreen(
                             }
                         }
                         if (state.selectedChannel != null) {
+                            IconButton(onClick = { viewModel.openMembersSheet() }) {
+                                Icon(Icons.Rounded.Group, contentDescription = "Members")
+                            }
                             IconButton(onClick = { viewModel.openPinnedMessages() }) {
                                 Icon(Icons.Rounded.PushPin, contentDescription = "Pinned messages")
                             }
@@ -247,6 +278,16 @@ fun MainScreen(
                     }
                 }
 
+                AnimatedVisibility(visible = state.activeVoiceChannel != null) {
+                    VoiceConnectedBanner(
+                        state = state,
+                        onOpenVoiceRoom = { viewModel.openVoiceSheet() },
+                        onToggleMute = { viewModel.toggleVoiceMute() },
+                        onToggleDeaf = { viewModel.toggleVoiceDeaf() },
+                        onDisconnect = { viewModel.leaveVoiceChannel() }
+                    )
+                }
+
                 // Message feed
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     when {
@@ -260,9 +301,23 @@ fun MainScreen(
                             )
                         }
                         else -> {
+                            val userLookup = remember(state.messages, state.dmChannels, state.currentUser) {
+                                buildMap {
+                                    state.currentUser?.let { put(it.id, it.displayName) }
+                                    state.messages.forEach { put(it.author.id, it.author.displayName) }
+                                    state.dmChannels.forEach { dm ->
+                                        dm.recipients.forEach { put(it.id, it.displayName) }
+                                    }
+                                }
+                            }
+                            val channelLookup = remember(state.activeChannels) {
+                                state.activeChannels.associate { it.id to it.displayName }
+                            }
                             MessageFeed(
-                                channelId = state.selectedChannel.id,
+                                channel = state.selectedChannel,
                                 messages = state.messages,
+                                userLookup = userLookup,
+                                channelLookup = channelLookup,
                                 compactMode = state.compactMode,
                                 fontScale = state.fontScale,
                                 showMediaPreviews = state.showMediaPreviews,
@@ -273,7 +328,8 @@ fun MainScreen(
                                     viewModel.toggleReaction(msg, reaction.apiKey, reaction.me)
                                 },
                                 onImageClick = { lightboxImageUrl = it },
-                                onVideoClick = { url, name -> activeVideo = url to name }
+                                onVideoClick = { url, name -> activeVideo = url to name },
+                                onUserClick = { viewModel.inspectUser(it) }
                             )
                         }
                     }
@@ -361,11 +417,14 @@ fun MainScreen(
                             .navigationBarsPadding()
                             .padding(horizontal = 6.dp, vertical = 8.dp)
                     ) {
-                        IconButton(onClick = { filePicker.launch(arrayOf("*/*")) }) {
+                        IconButton(
+                            onClick = { filePicker.launch(arrayOf("*/*")) },
+                            enabled = state.editingMessage == null && !state.isSending
+                        ) {
                             Icon(
                                 Icons.Rounded.AttachFile,
                                 contentDescription = "Attach file",
-                                tint = RustCordColors.TextSecondary
+                                tint = if (state.editingMessage == null) RustCordColors.TextSecondary else RustCordColors.TextMuted.copy(alpha = 0.4f)
                             )
                         }
 
@@ -474,6 +533,13 @@ fun MainScreen(
                 }
                 SheetActionRow(Icons.Rounded.ContentCopy, "Copy Text") {
                     clipboard.setText(AnnotatedString(msg.content))
+                    selectedMessageForMenu = null
+                }
+                SheetActionRow(
+                    Icons.Rounded.PushPin,
+                    if (msg.pinned) "Unpin Message" else "Pin Message"
+                ) {
+                    viewModel.togglePinMessage(msg)
                     selectedMessageForMenu = null
                 }
                 if (isMine) {
@@ -647,6 +713,43 @@ fun MainScreen(
         }
     }
 
+    if (state.showVoiceSheet && state.activeVoiceChannel != null) {
+        VoiceRoomSheet(
+            state = state,
+            onDismiss = { viewModel.closeVoiceSheet() },
+            onToggleMute = { viewModel.toggleVoiceMute() },
+            onToggleDeaf = { viewModel.toggleVoiceDeaf() },
+            onDisconnect = { viewModel.leaveVoiceChannel() }
+        )
+    }
+
+    state.inspectedUser?.let { profileUser ->
+        UserProfileSheet(
+            user = profileUser,
+            isSelf = profileUser.id == state.currentUser?.id,
+            onDismiss = { viewModel.closeUserProfile() },
+            onMessageUser = { viewModel.startDmWithUser(it) }
+        )
+    }
+
+    if (state.showMembersSheet && state.selectedChannel != null) {
+        val activeMembers = remember(state.messages, state.selectedChannel) {
+            val map = LinkedHashMap<String, DiscordUser>()
+            state.selectedChannel.recipients.forEach { map[it.id] = it }
+            state.messages.forEach { map[it.author.id] = it.author }
+            map.values.toList()
+        }
+        ChannelMembersSheet(
+            channel = state.selectedChannel,
+            members = activeMembers,
+            onDismiss = { viewModel.closeMembersSheet() },
+            onSelectUser = { u ->
+                viewModel.closeMembersSheet()
+                viewModel.inspectUser(u)
+            }
+        )
+    }
+
     // Native ExoPlayer Video Dialog
     activeVideo?.let { (videoUrl, videoName) ->
         VideoPlayerDialog(
@@ -665,6 +768,10 @@ private fun DiscordDrawerContent(
     onSelectGuild: (String) -> Unit,
     onToggleCategory: (String) -> Unit,
     onSelectChannel: (DiscordChannel) -> Unit,
+    onOpenVoiceRoom: () -> Unit,
+    onToggleVoiceMute: () -> Unit,
+    onToggleVoiceDeaf: () -> Unit,
+    onLeaveVoice: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     Column(modifier = Modifier.fillMaxSize().systemBarsPadding()) {
@@ -798,7 +905,7 @@ private fun DiscordDrawerContent(
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(6.dp))
                                         .background(if (selected) LocalRustCordPalette.current.inputBg else Color.Transparent)
-                                        .clickable(enabled = ch.isTextLike) { onSelectChannel(ch) }
+                                        .clickable(enabled = ch.isTextLike || ch.isVoice) { onSelectChannel(ch) }
                                         .padding(horizontal = 10.dp, vertical = 8.dp)
                                 ) {
                                     if (isDm) {
@@ -829,7 +936,21 @@ private fun DiscordDrawerContent(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    if (unread && !selected) {
+                                    val voiceCount = state.voiceParticipants[ch.id]?.size ?: 0
+                                    if (ch.isVoice && voiceCount > 0) {
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = LocalRustCordPalette.current.online.copy(alpha = 0.22f)
+                                        ) {
+                                            Text(
+                                                text = "$voiceCount",
+                                                color = LocalRustCordPalette.current.online,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    } else if (unread && !selected) {
                                         Box(
                                             modifier = Modifier
                                                 .size(7.dp)
@@ -838,11 +959,55 @@ private fun DiscordDrawerContent(
                                         )
                                     }
                                 }
+                                // Show connected voice participants nested under voice channels
+                                if (ch.isVoice) {
+                                    state.voiceParticipants[ch.id].orEmpty().forEach { vp ->
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 32.dp, end = 10.dp, top = 3.dp, bottom = 3.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        if (vp.speaking) LocalRustCordPalette.current.online
+                                                        else LocalRustCordPalette.current.textMuted
+                                                    )
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                text = vp.displayName,
+                                                color = LocalRustCordPalette.current.textSecondary,
+                                                fontSize = 12.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            if (vp.selfMute) {
+                                                Icon(Icons.Rounded.MicOff, contentDescription = null, tint = LocalRustCordPalette.current.dnd, modifier = Modifier.size(13.dp))
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
+        }
+
+        if (state.activeVoiceChannel != null) {
+            HorizontalDivider(color = LocalRustCordPalette.current.divider)
+            VoiceConnectedBanner(
+                state = state,
+                onOpenVoiceRoom = onOpenVoiceRoom,
+                onToggleMute = onToggleVoiceMute,
+                onToggleDeaf = onToggleVoiceDeaf,
+                onDisconnect = onLeaveVoice
+            )
         }
 
         // Bottom User Bar
@@ -973,21 +1138,52 @@ private fun MessageFeed(
         prevLastId = currLast
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     LazyColumn(
         state = listState,
         contentPadding = PaddingValues(vertical = 10.dp),
         modifier = Modifier.fillMaxSize()
     ) {
         item(key = "load_older") {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
                 if (isLoadingOlder) {
                     CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
                 } else if (messages.size >= 25) {
                     TextButton(onClick = onLoadOlder) {
                         Text("Load older messages", color = RustCordColors.TextSecondary, fontSize = 12.sp)
+                    }
+                } else {
+                    Surface(
+                        shape = CircleShape,
+                        color = LocalRustCordPalette.current.inputBg,
+                        modifier = Modifier.size(54.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (channel.type == 1 || channel.type == 3) Icons.Rounded.Person else Icons.Rounded.Tag,
+                                contentDescription = null,
+                                tint = LocalRustCordPalette.current.textPrimary,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Welcome to ${if (channel.type == 1 || channel.type == 3) channel.displayName else "#${channel.displayName}"}",
+                        color = LocalRustCordPalette.current.textPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp
+                    )
+                    channel.topic?.takeIf { it.isNotBlank() }?.let { t ->
+                        Text(
+                            text = t,
+                            color = RustCordColors.TextMuted,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
                     }
                 }
             }
@@ -1006,14 +1202,31 @@ private fun MessageFeed(
             MessageRow(
                 message = msg,
                 grouped = grouped,
+                userLookup = userLookup,
+                channelLookup = channelLookup,
                 compactMode = compactMode,
                 fontScale = fontScale,
                 showMediaPreviews = showMediaPreviews,
                 onLongPress = { onLongPressMessage(msg) },
                 onToggleReaction = { onToggleReaction(msg, it) },
                 onImageClick = onImageClick,
-                onVideoClick = onVideoClick
+                onVideoClick = onVideoClick,
+                onUserClick = onUserClick
             )
+        }
+    }
+        if (showJumpToBottom) {
+            SmallFloatingActionButton(
+                onClick = { scope.launch { listState.animateScrollToItem(messages.size) } },
+                containerColor = LocalRustCordPalette.current.sidebarBg,
+                contentColor = LocalRustCordPalette.current.textPrimary,
+                shape = CircleShape,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(14.dp)
+            ) {
+                Icon(Icons.Rounded.ArrowDownward, contentDescription = "Jump to latest")
+            }
         }
     }
 }
@@ -1043,13 +1256,16 @@ private fun DateDivider(dateText: String) {
 private fun MessageRow(
     message: DiscordMessage,
     grouped: Boolean,
+    userLookup: Map<String, String>,
+    channelLookup: Map<String, String>,
     compactMode: Boolean,
     fontScale: Float,
     showMediaPreviews: Boolean,
     onLongPress: () -> Unit,
     onToggleReaction: (DiscordReaction) -> Unit,
     onImageClick: (String) -> Unit,
-    onVideoClick: (String, String) -> Unit
+    onVideoClick: (String, String) -> Unit,
+    onUserClick: (DiscordUser) -> Unit
 ) {
     val topPad = if (grouped) 2.dp else if (compactMode) 6.dp else 10.dp
     Column(
@@ -1083,7 +1299,7 @@ private fun MessageRow(
         Row(verticalAlignment = Alignment.Top) {
             if (!compactMode) {
                 if (!grouped) {
-                    UserAvatar(message.author, size = 38)
+                    Box(modifier = Modifier.clickable { onUserClick(message.author) }) { UserAvatar(message.author, size = 38) }
                 } else {
                     Spacer(Modifier.width(38.dp))
                 }
@@ -1097,7 +1313,8 @@ private fun MessageRow(
                             text = message.author.displayName,
                             color = RustCordColors.TextPrimary,
                             fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp
+                            fontSize = 14.sp,
+                            modifier = Modifier.clickable { onUserClick(message.author) }
                         )
                         if (message.author.bot) {
                             Spacer(Modifier.width(6.dp))
@@ -1124,8 +1341,8 @@ private fun MessageRow(
                 }
 
                 if (message.content.isNotBlank()) {
-                    val annotated = remember(message.content, message.editedTimestamp) {
-                        buildDiscordMarkdown(message.content, message.editedTimestamp != null)
+                    val annotated = remember(message.content, message.editedTimestamp, userLookup, channelLookup) {
+                        buildDiscordMarkdown(message.content, message.editedTimestamp != null, userLookup, channelLookup)
                     }
                     Text(
                         text = annotated,

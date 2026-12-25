@@ -1,8 +1,9 @@
 //! Resumable Discord Gateway v9 WebSocket client with zlib-stream decompression,
-//! heartbeating, presence updates, and automatic reconnect backoff.
+//! heartbeating, presence updates, voice session lifecycle, and automatic reconnect backoff.
 
 use crate::fingerprint;
 use crate::model::UiGatewayEvent;
+use crate::voice::{self, VoiceAudioHub, VoiceCmd, VoiceConnectInfo};
 use flate2::{Decompress, FlushDecompress};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -15,11 +16,53 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 const DEFAULT_GATEWAY_URL: &str = "wss://gateway.discord.gg/?v=9&encoding=json&compress=zlib-stream";
 const ZLIB_SUFFIX: [u8; 4] = [0x00, 0x00, 0xFF, 0xFF];
-const MAX_QUEUED_EVENTS: usize = 512;
+const MAX_QUEUED_EVENTS: usize = 4096;
 
 pub enum GatewayCmd {
     UpdatePresence { status: String, custom_text: Option<String> },
+    VoiceStateUpdate {
+        guild_id: Option<String>,
+        channel_id: Option<String>,
+        self_mute: bool,
+        self_deaf: bool,
+    },
     Shutdown,
+}
+
+#[derive(Default)]
+struct PendingVoice {
+    user_id: Option<String>,
+    desired_guild_id: Option<String>,
+    desired_channel_id: Option<String>,
+    self_mute: bool,
+    self_deaf: bool,
+    guild_id: Option<String>,
+    channel_id: Option<String>,
+    session_id: Option<String>,
+    token: Option<String>,
+    endpoint: Option<String>,
+    voice_tx: Option<mpsc::UnboundedSender<VoiceCmd>>,
+}
+
+impl PendingVoice {
+    fn shutdown_transport(&mut self) {
+        if let Some(vtx) = self.voice_tx.take() {
+            let _ = vtx.send(VoiceCmd::Shutdown);
+        }
+        self.session_id = None;
+        self.token = None;
+        self.endpoint = None;
+    }
+
+    fn clear_all(&mut self) {
+        self.shutdown_transport();
+        self.desired_guild_id = None;
+        self.desired_channel_id = None;
+        self.guild_id = None;
+        self.channel_id = None;
+        self.self_mute = false;
+        self.self_deaf = false;
+    }
 }
 
 #[derive(Default)]
@@ -63,12 +106,14 @@ fn presence_json(presence: &PresenceState) -> Value {
 pub fn spawn_gateway(
     token: String,
     event_queue: Arc<Mutex<Vec<UiGatewayEvent>>>,
+    audio_hub: Arc<VoiceAudioHub>,
 ) -> mpsc::UnboundedSender<GatewayCmd> {
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<GatewayCmd>();
 
     tokio::spawn(async move {
         let mut resume = ResumeState::default();
         let mut presence = PresenceState::default();
+        let mut pending_voice = PendingVoice::default();
         let mut backoff_secs: u64 = 1;
 
         loop {
@@ -88,18 +133,22 @@ pub fn spawn_gateway(
                 &connect_url,
                 &mut resume,
                 &mut presence,
+                &mut pending_voice,
                 &mut backoff_secs,
                 &event_queue,
+                &audio_hub,
                 &mut cmd_rx,
             )
             .await;
 
             match outcome {
                 SessionOutcome::Shutdown => {
+                    pending_voice.clear_all();
                     push_event(&event_queue, "STATUS", json!({ "state": "DISCONNECTED" }));
                     break;
                 }
                 SessionOutcome::AuthFailed => {
+                    pending_voice.clear_all();
                     push_event(&event_queue, "STATUS", json!({ "state": "AUTH_FAILED" }));
                     break;
                 }
@@ -109,6 +158,11 @@ pub fn spawn_gateway(
                         resume.session_id = None;
                         resume.resume_url = None;
                         resume.seq = None;
+                        // Session is invalid; tear down stale voice transport so READY can cleanly rejoin or clear
+                        if pending_voice.voice_tx.is_some() {
+                            pending_voice.shutdown_transport();
+                            push_event(&event_queue, "VOICE_STATUS", json!({ "state": "DISCONNECTED" }));
+                        }
                     }
                     push_event(
                         &event_queue,
@@ -132,11 +186,25 @@ pub fn spawn_gateway(
                                         presence.status = status;
                                         presence.custom_text = custom_text;
                                     }
+                                    Some(GatewayCmd::VoiceStateUpdate { guild_id, channel_id, self_mute, self_deaf }) => {
+                                        if channel_id.is_none() {
+                                            pending_voice.clear_all();
+                                            push_event(&event_queue, "VOICE_STATUS", json!({ "state": "DISCONNECTED" }));
+                                        } else {
+                                            pending_voice.desired_guild_id = guild_id.clone();
+                                            pending_voice.desired_channel_id = channel_id.clone();
+                                            pending_voice.guild_id = guild_id;
+                                            pending_voice.channel_id = channel_id;
+                                            pending_voice.self_mute = self_mute;
+                                            pending_voice.self_deaf = self_deaf;
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                     if should_shutdown {
+                        pending_voice.clear_all();
                         push_event(&event_queue, "STATUS", json!({ "state": "DISCONNECTED" }));
                         break;
                     }
@@ -160,8 +228,10 @@ async fn run_session(
     url: &str,
     resume: &mut ResumeState,
     presence: &mut PresenceState,
+    pending_voice: &mut PendingVoice,
     backoff_secs: &mut u64,
     event_queue: &Arc<Mutex<Vec<UiGatewayEvent>>>,
+    audio_hub: &Arc<VoiceAudioHub>,
     cmd_rx: &mut mpsc::UnboundedReceiver<GatewayCmd>,
 ) -> SessionOutcome {
     let mut req = match url.into_client_request() {
@@ -231,8 +301,36 @@ async fn run_session(
             cmd = cmd_rx.recv() => {
                 match cmd {
                     None | Some(GatewayCmd::Shutdown) => {
+                        pending_voice.clear_all();
                         let _ = sink.send(WsMessage::Close(None)).await;
                         return SessionOutcome::Shutdown;
+                    }
+                    Some(GatewayCmd::VoiceStateUpdate { guild_id, channel_id, self_mute, self_deaf }) => {
+                        if channel_id.is_none() {
+                            pending_voice.clear_all();
+                        } else {
+                            let changing_channel = pending_voice.desired_channel_id != channel_id
+                                || pending_voice.desired_guild_id != guild_id;
+                            if changing_channel {
+                                pending_voice.shutdown_transport();
+                            }
+                            pending_voice.desired_guild_id = guild_id.clone();
+                            pending_voice.desired_channel_id = channel_id.clone();
+                            pending_voice.guild_id = guild_id.clone();
+                            pending_voice.channel_id = channel_id.clone();
+                            pending_voice.self_mute = self_mute;
+                            pending_voice.self_deaf = self_deaf;
+                        }
+                        let payload = json!({
+                            "op": 4,
+                            "d": {
+                                "guild_id": guild_id,
+                                "channel_id": channel_id,
+                                "self_mute": self_mute,
+                                "self_deaf": self_deaf
+                            }
+                        });
+                        let _ = sink.send(WsMessage::Text(payload.to_string())).await;
                     }
                     Some(GatewayCmd::UpdatePresence { status, custom_text }) => {
                         presence.status = status;
@@ -391,14 +489,39 @@ async fn run_session(
                                 if let Some(rurl) = data.get("resume_gateway_url").and_then(|s| s.as_str()) {
                                     resume.resume_url = Some(rurl.to_string());
                                 }
+                                if let Some(user) = data.get("user") {
+                                    if let Some(uid) = user.get("id").and_then(|s| s.as_str()) {
+                                        pending_voice.user_id = Some(uid.to_string());
+                                    }
+                                    push_event(event_queue, "READY_USER", user.clone());
+                                }
+                                // Fresh gateway session: tear down any stale voice transport and
+                                // cleanly restore the desired voice channel if the user was in one.
+                                pending_voice.shutdown_transport();
+                                if let (Some(gid), Some(cid)) = (
+                                    pending_voice.desired_guild_id.clone(),
+                                    pending_voice.desired_channel_id.clone(),
+                                ) {
+                                    pending_voice.guild_id = Some(gid.clone());
+                                    pending_voice.channel_id = Some(cid.clone());
+                                    let rejoin = json!({
+                                        "op": 4,
+                                        "d": {
+                                            "guild_id": gid,
+                                            "channel_id": cid,
+                                            "self_mute": pending_voice.self_mute,
+                                            "self_deaf": pending_voice.self_deaf
+                                        }
+                                    });
+                                    let _ = sink.send(WsMessage::Text(rejoin.to_string())).await;
+                                } else {
+                                    push_event(event_queue, "VOICE_STATUS", json!({ "state": "DISCONNECTED" }));
+                                }
                                 push_event(
                                     event_queue,
                                     "STATUS",
                                     json!({ "state": "CONNECTED", "resumed": false }),
                                 );
-                                if let Some(user) = data.get("user") {
-                                    push_event(event_queue, "READY_USER", user.clone());
-                                }
                             }
                             "RESUMED" => {
                                 *backoff_secs = 1;
@@ -413,6 +536,33 @@ async fn run_session(
                                     "STATUS",
                                     json!({ "state": "CONNECTED", "resumed": true }),
                                 );
+                            }
+                            "VOICE_STATE_UPDATE" => {
+                                if let Some(uid) = data.get("user_id").and_then(|s| s.as_str()) {
+                                    if pending_voice.user_id.as_deref() == Some(uid) {
+                                        pending_voice.session_id = data.get("session_id").and_then(|s| s.as_str()).map(|s| s.to_string());
+                                        pending_voice.channel_id = data.get("channel_id").and_then(|s| s.as_str()).map(|s| s.to_string());
+                                        if pending_voice.channel_id.is_none() {
+                                            pending_voice.clear_all();
+                                        } else {
+                                            pending_voice.desired_channel_id = pending_voice.channel_id.clone();
+                                            if let Some(gid) = data.get("guild_id").and_then(|s| s.as_str()) {
+                                                pending_voice.guild_id = Some(gid.to_string());
+                                                pending_voice.desired_guild_id = Some(gid.to_string());
+                                            }
+                                            maybe_start_voice(pending_voice, event_queue, audio_hub);
+                                        }
+                                    }
+                                }
+                                push_event(event_queue, "VOICE_STATE_UPDATE", data);
+                            }
+                            "VOICE_SERVER_UPDATE" => {
+                                pending_voice.token = data.get("token").and_then(|s| s.as_str()).map(|s| s.to_string());
+                                pending_voice.endpoint = data.get("endpoint").and_then(|s| s.as_str()).map(|s| s.to_string());
+                                if let Some(gid) = data.get("guild_id").and_then(|s| s.as_str()) {
+                                    pending_voice.guild_id = Some(gid.to_string());
+                                }
+                                maybe_start_voice(pending_voice, event_queue, audio_hub);
                             }
                             "MESSAGE_CREATE"
                             | "MESSAGE_UPDATE"
@@ -462,15 +612,74 @@ fn inflate_zlib(decompressor: &mut Decompress, input: &[u8]) -> Result<String, S
     String::from_utf8(output).map_err(|e| e.to_string())
 }
 
-fn push_event(queue: &Arc<Mutex<Vec<UiGatewayEvent>>>, kind: &str, payload: Value) {
+fn is_ephemeral_event(kind: &str) -> bool {
+    matches!(kind, "TYPING_START" | "VOICE_SPEAKING")
+}
+
+fn is_critical_event(kind: &str) -> bool {
+    matches!(
+        kind,
+        "STATUS" | "READY_USER" | "VOICE_STATUS" | "VOICE_STATE_UPDATE" | "EVENTS_DROPPED"
+    )
+}
+
+pub(crate) fn push_event(queue: &Arc<Mutex<Vec<UiGatewayEvent>>>, kind: &str, payload: Value) {
     if let Ok(mut q) = queue.lock() {
         if q.len() >= MAX_QUEUED_EVENTS {
-            let drain_count = q.len() / 2;
-            q.drain(0..drain_count);
+            // First evict low-priority ephemeral events so important events are never lost
+            q.retain(|ev| !is_ephemeral_event(&ev.kind));
+        }
+        if q.len() >= MAX_QUEUED_EVENTS {
+            // If still full, evict only the oldest non-critical event and mark a resync notice
+            if let Some(pos) = q.iter().position(|ev| !is_critical_event(&ev.kind)) {
+                q.remove(pos);
+                if !q.iter().any(|ev| ev.kind == "EVENTS_DROPPED") {
+                    q.push(UiGatewayEvent {
+                        kind: "EVENTS_DROPPED".to_string(),
+                        payload: json!({ "resync": true }),
+                    });
+                }
+            }
         }
         q.push(UiGatewayEvent {
             kind: kind.to_string(),
             payload,
         });
     }
+}
+
+fn maybe_start_voice(
+    pending: &mut PendingVoice,
+    event_queue: &Arc<Mutex<Vec<UiGatewayEvent>>>,
+    audio_hub: &Arc<VoiceAudioHub>,
+) {
+    let (Some(gid), Some(cid), Some(uid), Some(sid), Some(tok), Some(ep)) = (
+        pending.guild_id.clone(),
+        pending.channel_id.clone(),
+        pending.user_id.clone(),
+        pending.session_id.clone(),
+        pending.token.clone(),
+        pending.endpoint.clone(),
+    ) else {
+        return;
+    };
+
+    if let Some(old) = pending.voice_tx.take() {
+        let _ = old.send(VoiceCmd::Shutdown);
+    }
+    let tx = voice::spawn_voice_session(
+        VoiceConnectInfo {
+            guild_id: gid,
+            channel_id: cid,
+            user_id: uid,
+            session_id: sid,
+            token: tok,
+            endpoint: ep,
+            self_mute: pending.self_mute,
+            self_deaf: pending.self_deaf,
+        },
+        Arc::clone(event_queue),
+        Arc::clone(audio_hub),
+    );
+    pending.voice_tx = Some(tx);
 }

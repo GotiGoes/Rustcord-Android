@@ -10,16 +10,21 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
-import java.time.OffsetDateTime
 import java.time.LocalDate
+import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 private val TOKEN_REGEX = Regex(
-    """(https?://[^\s<>]+)|(\*\*[^*\n]+\*\*)|(\*[^*\n]+\*)|(~~[^~\n]+~~)|(`[^`\n]+`)|(<@!?\d+>|<#\d+>)"""
+    """(```[\s\S]*?```)|(https?://[^\s<>]+)|(\*\*[^*\n]+\*\*)|(__[^_\n]+__)|(\*[^*\n]+\*)|(~~[^~\n]+~~)|(\|\|[^|\n]+\|\|)|(`[^`\n]+`)|(<@!?(\d+)>|<#(\d+)>)"""
 )
 
-fun buildDiscordMarkdown(raw: String, edited: Boolean): AnnotatedString = buildAnnotatedString {
+fun buildDiscordMarkdown(
+    raw: String,
+    edited: Boolean,
+    userLookup: Map<String, String> = emptyMap(),
+    channelLookup: Map<String, String> = emptyMap()
+): AnnotatedString = buildAnnotatedString {
     var cursor = 0
     for (match in TOKEN_REGEX.findAll(raw)) {
         if (match.range.first > cursor) {
@@ -27,6 +32,20 @@ fun buildDiscordMarkdown(raw: String, edited: Boolean): AnnotatedString = buildA
         }
         val token = match.value
         when {
+            token.startsWith("```") && token.endsWith("```") && token.length >= 6 -> {
+                val inner = token.substring(3, token.length - 3)
+                    .substringAfter("\n", token.substring(3, token.length - 3))
+                    .trim()
+                pushStyle(
+                    SpanStyle(
+                        fontFamily = FontFamily.Monospace,
+                        background = Color(0xFF1E1F22),
+                        color = Color(0xFFE3E5E8)
+                    )
+                )
+                append("\n$inner\n")
+                pop()
+            }
             token.startsWith("http://") || token.startsWith("https://") -> {
                 pushLink(
                     LinkAnnotation.Url(
@@ -47,6 +66,11 @@ fun buildDiscordMarkdown(raw: String, edited: Boolean): AnnotatedString = buildA
                 append(token.substring(2, token.length - 2))
                 pop()
             }
+            token.startsWith("__") && token.endsWith("__") -> {
+                pushStyle(SpanStyle(textDecoration = TextDecoration.Underline))
+                append(token.substring(2, token.length - 2))
+                pop()
+            }
             token.startsWith("*") && token.endsWith("*") -> {
                 pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
                 append(token.substring(1, token.length - 1))
@@ -55,6 +79,16 @@ fun buildDiscordMarkdown(raw: String, edited: Boolean): AnnotatedString = buildA
             token.startsWith("~~") && token.endsWith("~~") -> {
                 pushStyle(SpanStyle(textDecoration = TextDecoration.LineThrough))
                 append(token.substring(2, token.length - 2))
+                pop()
+            }
+            token.startsWith("||") && token.endsWith("||") -> {
+                pushStyle(
+                    SpanStyle(
+                        background = Color(0xFF1E1F22),
+                        color = Color(0xFF949BA4)
+                    )
+                )
+                append(" ${token.substring(2, token.length - 2)} ")
                 pop()
             }
             token.startsWith("`") && token.endsWith("`") -> {
@@ -68,7 +102,9 @@ fun buildDiscordMarkdown(raw: String, edited: Boolean): AnnotatedString = buildA
                 append(" ${token.substring(1, token.length - 1)} ")
                 pop()
             }
-            token.startsWith("<@") || token.startsWith("<#") -> {
+            token.startsWith("<@") -> {
+                val uid = token.filter { it.isDigit() }
+                val name = userLookup[uid] ?: "user"
                 pushStyle(
                     SpanStyle(
                         background = RustCordColors.Blurple.copy(alpha = 0.32f),
@@ -76,8 +112,20 @@ fun buildDiscordMarkdown(raw: String, edited: Boolean): AnnotatedString = buildA
                         fontWeight = FontWeight.Medium
                     )
                 )
-                val label = if (token.startsWith("<#")) "#channel" else "@user"
-                append(" $label ")
+                append(" @$name ")
+                pop()
+            }
+            token.startsWith("<#") -> {
+                val cid = token.filter { it.isDigit() }
+                val name = channelLookup[cid] ?: "channel"
+                pushStyle(
+                    SpanStyle(
+                        background = RustCordColors.Blurple.copy(alpha = 0.32f),
+                        color = Color(0xFFC9CDFB),
+                        fontWeight = FontWeight.Medium
+                    )
+                )
+                append(" #$name ")
                 pop()
             }
             else -> append(token)
