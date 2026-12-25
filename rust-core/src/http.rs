@@ -1,0 +1,290 @@
+//! Discord REST v9 client over rustls-webpki-roots with automatic 429 retry.
+
+use crate::fingerprint;
+use crate::model::{Channel, Guild, Message, User};
+use anyhow::{anyhow, Context, Result};
+use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, USER_AGENT};
+use reqwest::{Client, Method, StatusCode};
+use serde_json::{json, Value};
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+pub const API_BASE: &str = "https://discord.com/api/v9";
+
+#[derive(Clone)]
+pub struct DiscordHttp {
+    client: Client,
+    token: Arc<RwLock<String>>,
+}
+
+impl DiscordHttp {
+    pub fn new(token: String) -> Result<Self> {
+        let client = Client::builder()
+            .use_rustls_tls()
+            .timeout(Duration::from_secs(25))
+            .build()
+            .context("Failed to initialize rustls HTTP client")?;
+        Ok(Self {
+            client,
+            token: Arc::new(RwLock::new(token)),
+        })
+    }
+
+    pub fn set_token(&self, new_token: String) {
+        if let Ok(mut guard) = self.token.write() {
+            *guard = new_token;
+        }
+    }
+
+    fn current_token(&self) -> String {
+        self.token.read().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    fn base_headers(&self) -> Result<HeaderMap> {
+        let mut h = HeaderMap::new();
+        let tok = self.current_token();
+        h.insert(
+            AUTHORIZATION,
+            HeaderValue::from_str(&tok).context("Invalid token header characters")?,
+        );
+        h.insert(
+            USER_AGENT,
+            HeaderValue::from_static(fingerprint::USER_AGENT),
+        );
+        h.insert(
+            "X-Super-Properties",
+            HeaderValue::from_str(&fingerprint::super_properties_base64())?,
+        );
+        h.insert(
+            "X-Discord-Locale",
+            HeaderValue::from_str(&fingerprint::current_locale())?,
+        );
+        let tz = fingerprint::current_timezone();
+        if !tz.is_empty() {
+            if let Ok(v) = HeaderValue::from_str(&tz) {
+                h.insert("X-Discord-Timezone", v);
+            }
+        }
+        h.insert(
+            "X-Debug-Options",
+            HeaderValue::from_static(fingerprint::DEBUG_OPTIONS),
+        );
+        h.insert("Origin", HeaderValue::from_static("https://discord.com"));
+        h.insert(
+            "Referer",
+            HeaderValue::from_static("https://discord.com/channels/@me"),
+        );
+        Ok(h)
+    }
+
+    async fn request_json(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value> {
+        let url = format!("{}{}", API_BASE, path);
+        let mut attempts = 0;
+
+        loop {
+            attempts += 1;
+            let mut req = self
+                .client
+                .request(method.clone(), &url)
+                .headers(self.base_headers()?);
+            if let Some(ref b) = body {
+                req = req.json(b);
+            }
+
+            let resp = req.send().await.with_context(|| format!("Network error on {}", path))?;
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+
+            if status == StatusCode::TOO_MANY_REQUESTS && attempts <= 3 {
+                let wait_secs = serde_json::from_str::<Value>(&text)
+                    .ok()
+                    .and_then(|v| v.get("retry_after").and_then(|r| r.as_f64()))
+                    .unwrap_or(1.5)
+                    .clamp(0.25, 10.0);
+                tokio::time::sleep(Duration::from_secs_f64(wait_secs)).await;
+                continue;
+            }
+
+            if !status.is_success() {
+                let msg = serde_json::from_str::<Value>(&text)
+                    .ok()
+                    .and_then(|v| v.get("message").and_then(|m| m.as_str()).map(|s| s.to_string()))
+                    .unwrap_or_else(|| text.chars().take(200).collect());
+                return Err(anyhow!("Discord API {} ({}): {}", status.as_u16(), path, msg));
+            }
+
+            if text.trim().is_empty() {
+                return Ok(Value::Null);
+            }
+            return serde_json::from_str(&text)
+                .with_context(|| format!("Failed to parse JSON from {}", path));
+        }
+    }
+
+    pub async fn get_me(&self) -> Result<User> {
+        let v = self.request_json(Method::GET, "/users/@me", None).await?;
+        Ok(serde_json::from_value(v)?)
+    }
+
+    pub async fn get_guilds(&self) -> Result<Vec<Guild>> {
+        let v = self.request_json(Method::GET, "/users/@me/guilds", None).await?;
+        Ok(serde_json::from_value(v)?)
+    }
+
+    pub async fn get_guild_channels(&self, guild_id: &str) -> Result<Vec<Channel>> {
+        let path = format!("/guilds/{}/channels", guild_id);
+        let v = self.request_json(Method::GET, &path, None).await?;
+        let mut channels: Vec<Channel> = serde_json::from_value(v)?;
+        channels.sort_by_key(|c| (c.kind == 4, c.position));
+        Ok(channels)
+    }
+
+    pub async fn get_dm_channels(&self) -> Result<Vec<Channel>> {
+        let v = self.request_json(Method::GET, "/users/@me/channels", None).await?;
+        let mut dms: Vec<Channel> = serde_json::from_value(v)?;
+        dms.sort_by(|a, b| b.last_message_id.cmp(&a.last_message_id));
+        Ok(dms)
+    }
+
+    pub async fn get_messages(&self, channel_id: &str, before: Option<&str>) -> Result<Vec<Message>> {
+        let path = match before {
+            Some(b) if !b.is_empty() => format!("/channels/{}/messages?limit=50&before={}", channel_id, b),
+            _ => format!("/channels/{}/messages?limit=50", channel_id),
+        };
+        let v = self.request_json(Method::GET, &path, None).await?;
+        let mut msgs: Vec<Message> = serde_json::from_value(v)?;
+        // Discord returns newest-first; reverse to chronological oldest->newest
+        msgs.reverse();
+        Ok(msgs)
+    }
+
+    pub async fn get_pinned_messages(&self, channel_id: &str) -> Result<Vec<Message>> {
+        let path = format!("/channels/{}/pins", channel_id);
+        let v = self.request_json(Method::GET, &path, None).await?;
+        Ok(serde_json::from_value(v)?)
+    }
+
+    pub async fn send_message(
+        &self,
+        channel_id: &str,
+        content: &str,
+        reply_to_id: Option<&str>,
+    ) -> Result<Message> {
+        let path = format!("/channels/{}/messages", channel_id);
+        let mut payload = json!({
+            "content": content,
+            "tts": false
+        });
+        if let Some(ref_id) = reply_to_id {
+            if !ref_id.is_empty() {
+                payload["message_reference"] = json!({
+                    "message_id": ref_id,
+                    "fail_if_not_exists": false
+                });
+            }
+        }
+        let v = self.request_json(Method::POST, &path, Some(payload)).await?;
+        Ok(serde_json::from_value(v)?)
+    }
+
+    pub async fn send_attachment(
+        &self,
+        channel_id: &str,
+        content: &str,
+        filename: &str,
+        bytes: Vec<u8>,
+        mime_type: &str,
+    ) -> Result<Message> {
+        let url = format!("{}/channels/{}/messages", API_BASE, channel_id);
+        let payload_json = serde_json::to_string(&json!({
+            "content": content
+        }))?;
+
+        let file_part = reqwest::multipart::Part::bytes(bytes)
+            .file_name(filename.to_string())
+            .mime_str(if mime_type.is_empty() { "application/octet-stream" } else { mime_type })
+            .context("Invalid MIME type")?;
+
+        let form = reqwest::multipart::Form::new()
+            .text("payload_json", payload_json)
+            .part("files[0]", file_part);
+
+        let resp = self
+            .client
+            .post(&url)
+            .headers(self.base_headers()?)
+            .multipart(form)
+            .send()
+            .await
+            .context("Failed to upload attachment")?;
+
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(anyhow!("Upload failed ({}): {}", status.as_u16(), text));
+        }
+        Ok(serde_json::from_str(&text)?)
+    }
+
+    pub async fn edit_message(
+        &self,
+        channel_id: &str,
+        message_id: &str,
+        content: &str,
+    ) -> Result<Message> {
+        let path = format!("/channels/{}/messages/{}", channel_id, message_id);
+        let v = self
+            .request_json(Method::PATCH, &path, Some(json!({ "content": content })))
+            .await?;
+        Ok(serde_json::from_value(v)?)
+    }
+
+    pub async fn delete_message(&self, channel_id: &str, message_id: &str) -> Result<()> {
+        let path = format!("/channels/{}/messages/{}", channel_id, message_id);
+        let _ = self.request_json(Method::DELETE, &path, None).await?;
+        Ok(())
+    }
+
+    pub async fn toggle_reaction(
+        &self,
+        channel_id: &str,
+        message_id: &str,
+        emoji: &str,
+        add: bool,
+    ) -> Result<()> {
+        let encoded = url_encode(emoji);
+        let path = format!(
+            "/channels/{}/messages/{}/reactions/{}/@me",
+            channel_id, message_id, encoded
+        );
+        let method = if add { Method::PUT } else { Method::DELETE };
+        let _ = self.request_json(method, &path, None).await?;
+        Ok(())
+    }
+
+    pub async fn trigger_typing(&self, channel_id: &str) -> Result<()> {
+        let path = format!("/channels/{}/typing", channel_id);
+        let _ = self.request_json(Method::POST, &path, Some(json!({}))).await?;
+        Ok(())
+    }
+}
+
+fn url_encode(input: &str) -> String {
+    let mut out = String::new();
+    for b in input.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b':' => {
+                out.push(b as char);
+            }
+            _ => {
+                out.push_str(&format!("%{:02X}", b));
+            }
+        }
+    }
+    out
+}

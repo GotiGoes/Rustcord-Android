@@ -1,0 +1,243 @@
+package app.rustcord.android
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class DiscordUser(
+    val id: String,
+    val username: String,
+    val globalName: String?,
+    val avatar: String?,
+    val bot: Boolean = false
+) {
+    val displayName: String
+        get() = globalName?.takeIf { it.isNotBlank() } ?: username
+
+    val avatarUrl: String?
+        get() = avatar?.takeIf { it.isNotBlank() }?.let {
+            val ext = if (it.startsWith("a_")) "gif" else "png"
+            "https://cdn.discordapp.com/avatars/$id/$it.$ext?size=128"
+        }
+}
+
+data class DiscordGuild(
+    val id: String,
+    val name: String,
+    val icon: String?
+) {
+    val iconUrl: String?
+        get() = icon?.takeIf { it.isNotBlank() }?.let {
+            "https://cdn.discordapp.com/icons/$id/$it.png?size=128"
+        }
+
+    val initials: String
+        get() = name
+            .split(" ")
+            .filter { it.isNotBlank() }
+            .take(2)
+            .joinToString("") { it.first().uppercase() }
+            .ifBlank { "?" }
+}
+
+data class DiscordChannel(
+    val id: String,
+    val type: Int,
+    val guildId: String?,
+    val name: String?,
+    val topic: String?,
+    val position: Int,
+    val parentId: String?,
+    val recipients: List<DiscordUser> = emptyList()
+) {
+    val isCategory: Boolean get() = type == 4
+    val isVoice: Boolean get() = type == 2 || type == 13
+    val isTextLike: Boolean get() = type in listOf(0, 1, 3, 5, 10, 11, 12, 15)
+
+    val displayName: String
+        get() = when {
+            !name.isNullOrBlank() -> name
+            recipients.isNotEmpty() -> recipients.joinToString(", ") { it.displayName }
+            else -> "channel-$id"
+        }
+}
+
+data class DiscordAttachment(
+    val id: String,
+    val filename: String,
+    val size: Long,
+    val url: String,
+    val contentType: String?
+) {
+    val isImage: Boolean
+        get() = contentType?.startsWith("image/") == true ||
+            filename.lowercase().let {
+                it.endsWith(".png") || it.endsWith(".jpg") || it.endsWith(".jpeg") ||
+                    it.endsWith(".webp") || it.endsWith(".gif")
+            }
+}
+
+data class DiscordEmbed(
+    val title: String?,
+    val description: String?,
+    val url: String?,
+    val color: Int?,
+    val imageUrl: String?,
+    val footerText: String?
+)
+
+data class DiscordReaction(
+    val emojiName: String,
+    val emojiId: String?,
+    val count: Int,
+    val me: Boolean
+) {
+    val apiKey: String
+        get() = if (!emojiId.isNullOrBlank()) "$emojiName:$emojiId" else emojiName
+}
+
+data class ReferencedMessage(
+    val id: String,
+    val authorName: String,
+    val content: String
+)
+
+data class DiscordMessage(
+    val id: String,
+    val channelId: String,
+    val author: DiscordUser,
+    val content: String,
+    val timestamp: String,
+    val editedTimestamp: String?,
+    val pinned: Boolean,
+    val attachments: List<DiscordAttachment>,
+    val embeds: List<DiscordEmbed>,
+    val reactions: List<DiscordReaction>,
+    val referencedMessage: ReferencedMessage?
+)
+
+object DiscordParsers {
+    private fun JSONObject.optStr(key: String): String? =
+        if (has(key) && !isNull(key)) optString(key) else null
+
+    fun parseUser(obj: JSONObject): DiscordUser = DiscordUser(
+        id = obj.optString("id"),
+        username = obj.optString("username", "Unknown"),
+        globalName = obj.optStr("global_name"),
+        avatar = obj.optStr("avatar"),
+        bot = obj.optBoolean("bot", false)
+    )
+
+    fun parseGuilds(arr: JSONArray): List<DiscordGuild> =
+        (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            DiscordGuild(
+                id = o.optString("id"),
+                name = o.optString("name", "Server"),
+                icon = o.optStr("icon")
+            )
+        }
+
+    fun parseChannels(arr: JSONArray): List<DiscordChannel> =
+        (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            val recArr = o.optJSONArray("recipients")
+            val recipients = if (recArr != null) {
+                (0 until recArr.length()).map { idx -> parseUser(recArr.getJSONObject(idx)) }
+            } else {
+                emptyList()
+            }
+            DiscordChannel(
+                id = o.optString("id"),
+                type = o.optInt("type", 0),
+                guildId = o.optStr("guild_id"),
+                name = o.optStr("name"),
+                topic = o.optStr("topic"),
+                position = o.optInt("position", 0),
+                parentId = o.optStr("parent_id"),
+                recipients = recipients
+            )
+        }
+
+    fun parseMessage(o: JSONObject): DiscordMessage {
+        val authorObj = o.optJSONObject("author") ?: JSONObject()
+        val attArr = o.optJSONArray("attachments")
+        val attachments = if (attArr != null) {
+            (0 until attArr.length()).map { i ->
+                val a = attArr.getJSONObject(i)
+                DiscordAttachment(
+                    id = a.optString("id"),
+                    filename = a.optString("filename", "file"),
+                    size = a.optLong("size", 0L),
+                    url = a.optString("url"),
+                    contentType = a.optStr("content_type")
+                )
+            }
+        } else {
+            emptyList()
+        }
+
+        val embArr = o.optJSONArray("embeds")
+        val embeds = if (embArr != null) {
+            (0 until embArr.length()).map { i ->
+                val e = embArr.getJSONObject(i)
+                DiscordEmbed(
+                    title = e.optStr("title"),
+                    description = e.optStr("description"),
+                    url = e.optStr("url"),
+                    color = if (e.has("color") && !e.isNull("color")) e.optInt("color") else null,
+                    imageUrl = e.optJSONObject("image")?.optStr("url")
+                        ?: e.optJSONObject("thumbnail")?.optStr("url"),
+                    footerText = e.optJSONObject("footer")?.optStr("text")
+                )
+            }
+        } else {
+            emptyList()
+        }
+
+        val reactArr = o.optJSONArray("reactions")
+        val reactions = if (reactArr != null) {
+            (0 until reactArr.length()).mapNotNull { i ->
+                val r = reactArr.getJSONObject(i)
+                val em = r.optJSONObject("emoji") ?: return@mapNotNull null
+                val name = em.optStr("name") ?: return@mapNotNull null
+                DiscordReaction(
+                    emojiName = name,
+                    emojiId = em.optStr("id"),
+                    count = r.optInt("count", 1),
+                    me = r.optBoolean("me", false)
+                )
+            }
+        } else {
+            emptyList()
+        }
+
+        val refObj = o.optJSONObject("referenced_message")
+        val ref = if (refObj != null && refObj.has("id")) {
+            val refAuthor = refObj.optJSONObject("author")?.let { parseUser(it).displayName } ?: "User"
+            ReferencedMessage(
+                id = refObj.optString("id"),
+                authorName = refAuthor,
+                content = refObj.optString("content", "")
+            )
+        } else {
+            null
+        }
+
+        return DiscordMessage(
+            id = o.optString("id"),
+            channelId = o.optString("channel_id"),
+            author = parseUser(authorObj),
+            content = o.optString("content", ""),
+            timestamp = o.optString("timestamp", ""),
+            editedTimestamp = o.optStr("edited_timestamp"),
+            pinned = o.optBoolean("pinned", false),
+            attachments = attachments,
+            embeds = embeds,
+            reactions = reactions,
+            referencedMessage = ref
+        )
+    }
+
+    fun parseMessages(arr: JSONArray): List<DiscordMessage> =
+        (0 until arr.length()).map { parseMessage(arr.getJSONObject(it)) }
+}

@@ -1,0 +1,31 @@
+[package]
+name = "rustcord_android"
+version = "0.4.58"
+edition = "2021"
+description = "Android JNI core for RustCord (Discord REST v9 + Gateway v9 client)"
+license = "PolyForm-Noncommercial-1.0.0"
+
+[lib]
+name = "rustcord_android"
+crate-type = ["cdylib"]
+
+[dependencies]
+android_logger = "0.14"
+anyhow = "1"
+base64 = "0.22"
+flate2 = "1"
+futures-util = "0.3"
+jni = "0.21"
+log = "0.4"
+once_cell = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "http2", "json", "multipart", "gzip", "deflate", "brotli"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+strip = true

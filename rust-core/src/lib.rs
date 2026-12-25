@@ -1,0 +1,404 @@
+//! JNI entrypoints exposing RustCord's Discord REST v9 & Gateway v9 engine to Android Kotlin.
+
+mod fingerprint;
+mod gateway;
+mod http;
+mod model;
+
+use gateway::GatewayCmd;
+use http::DiscordHttp;
+use jni::objects::{JByteArray, JClass, JString};
+use jni::sys::{jboolean, jstring};
+use jni::JNIEnv;
+use model::UiGatewayEvent;
+use once_cell::sync::OnceCell;
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
+use tokio::runtime::Runtime;
+use tokio::sync::mpsc::UnboundedSender;
+
+struct AppCore {
+    http: Option<DiscordHttp>,
+    gateway_tx: Option<UnboundedSender<GatewayCmd>>,
+    events: Arc<Mutex<Vec<UiGatewayEvent>>>,
+}
+
+static RUNTIME: OnceCell<Runtime> = OnceCell::new();
+static CORE: OnceCell<Mutex<AppCore>> = OnceCell::new();
+
+fn runtime() -> &'static Runtime {
+    RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("Failed to create Tokio runtime")
+    })
+}
+
+fn core_state() -> &'static Mutex<AppCore> {
+    CORE.get_or_init(|| {
+        Mutex::new(AppCore {
+            http: None,
+            gateway_tx: None,
+            events: Arc::new(Mutex::new(Vec::new())),
+        })
+    })
+}
+
+fn ok_json(data: Value) -> String {
+    json!({ "ok": true, "data": data }).to_string()
+}
+
+fn err_json(msg: impl ToString) -> String {
+    json!({ "ok": false, "error": msg.to_string() }).to_string()
+}
+
+fn to_jstring(env: &JNIEnv, s: &str) -> jstring {
+    env.new_string(s)
+        .map(|js| js.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+fn get_string(env: &mut JNIEnv, input: JString) -> String {
+    env.get_string(&input)
+        .map(|s| s.into())
+        .unwrap_or_default()
+}
+
+fn current_http() -> Result<DiscordHttp, String> {
+    core_state()
+        .lock()
+        .map_err(|_| "Core lock poisoned".to_string())?
+        .http
+        .clone()
+        .ok_or_else(|| "Not connected".to_string())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeInit(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    android_logger::init_once(
+        android_logger::Config::default()
+            .with_max_level(log::LevelFilter::Info)
+            .with_tag("RustCord"),
+    );
+    let _ = runtime();
+    let _ = core_state();
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeConnect(
+    mut env: JNIEnv,
+    _class: JClass,
+    token: JString,
+    locale: JString,
+    timezone: JString,
+) -> jstring {
+    let token_str = get_string(&mut env, token).trim().to_string();
+    let locale_str = get_string(&mut env, locale);
+    let tz_str = get_string(&mut env, timezone);
+
+    if token_str.is_empty() {
+        return to_jstring(&env, &err_json("Token cannot be empty"));
+    }
+
+    fingerprint::set_locale_and_timezone(&locale_str, &tz_str);
+
+    let http = match DiscordHttp::new(token_str.clone()) {
+        Ok(h) => h,
+        Err(e) => return to_jstring(&env, &err_json(e)),
+    };
+
+    let me = match runtime().block_on(http.get_me()) {
+        Ok(u) => u,
+        Err(e) => return to_jstring(&env, &err_json(e)),
+    };
+
+    if let Ok(mut guard) = core_state().lock() {
+        if let Some(old_tx) = guard.gateway_tx.take() {
+            let _ = old_tx.send(GatewayCmd::Shutdown);
+        }
+        if let Ok(mut q) = guard.events.lock() {
+            q.clear();
+        }
+        let events_arc = Arc::clone(&guard.events);
+        let tx = runtime().block_on(async { gateway::spawn_gateway(token_str, events_arc) });
+        guard.http = Some(http);
+        guard.gateway_tx = Some(tx);
+    }
+
+    let out = serde_json::to_value(&me).map(ok_json).unwrap_or_else(err_json);
+    to_jstring(&env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeDisconnect(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    if let Ok(mut guard) = core_state().lock() {
+        if let Some(tx) = guard.gateway_tx.take() {
+            let _ = tx.send(GatewayCmd::Shutdown);
+        }
+        guard.http = None;
+        if let Ok(mut q) = guard.events.lock() {
+            q.clear();
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativePollEvents(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let drained: Vec<UiGatewayEvent> = core_state()
+        .lock()
+        .ok()
+        .and_then(|g| g.events.lock().ok().map(|mut q| std::mem::take(&mut *q)))
+        .unwrap_or_default();
+
+    let out = serde_json::to_string(&drained).unwrap_or_else(|_| "[]".to_string());
+    to_jstring(&env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeGetGuilds(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.get_guilds())
+            .and_then(|v| Ok(serde_json::to_value(v)?))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeGetGuildChannels(
+    mut env: JNIEnv,
+    _class: JClass,
+    guild_id: JString,
+) -> jstring {
+    let gid = get_string(&mut env, guild_id);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.get_guild_channels(&gid))
+            .and_then(|v| Ok(serde_json::to_value(v)?))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeGetDmChannels(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.get_dm_channels())
+            .and_then(|v| Ok(serde_json::to_value(v)?))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeGetMessages(
+    mut env: JNIEnv,
+    _class: JClass,
+    channel_id: JString,
+    before_id: JString,
+) -> jstring {
+    let cid = get_string(&mut env, channel_id);
+    let bid = get_string(&mut env, before_id);
+    let before = if bid.is_empty() { None } else { Some(bid.as_str()) };
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.get_messages(&cid, before))
+            .and_then(|v| Ok(serde_json::to_value(v)?))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeGetPinnedMessages(
+    mut env: JNIEnv,
+    _class: JClass,
+    channel_id: JString,
+) -> jstring {
+    let cid = get_string(&mut env, channel_id);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.get_pinned_messages(&cid))
+            .and_then(|v| Ok(serde_json::to_value(v)?))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeSendMessage(
+    mut env: JNIEnv,
+    _class: JClass,
+    channel_id: JString,
+    content: JString,
+    reply_to_id: JString,
+) -> jstring {
+    let cid = get_string(&mut env, channel_id);
+    let text = get_string(&mut env, content);
+    let reply = get_string(&mut env, reply_to_id);
+    let reply_opt = if reply.is_empty() { None } else { Some(reply.as_str()) };
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.send_message(&cid, &text, reply_opt))
+            .and_then(|v| Ok(serde_json::to_value(v)?))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeSendAttachment(
+    mut env: JNIEnv,
+    _class: JClass,
+    channel_id: JString,
+    content: JString,
+    filename: JString,
+    bytes: JByteArray,
+    mime_type: JString,
+) -> jstring {
+    let cid = get_string(&mut env, channel_id);
+    let text = get_string(&mut env, content);
+    let fname = get_string(&mut env, filename);
+    let mime = get_string(&mut env, mime_type);
+    let raw_bytes = env.convert_byte_array(bytes).unwrap_or_default();
+
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.send_attachment(&cid, &text, &fname, raw_bytes, &mime))
+            .and_then(|v| Ok(serde_json::to_value(v)?))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeEditMessage(
+    mut env: JNIEnv,
+    _class: JClass,
+    channel_id: JString,
+    message_id: JString,
+    content: JString,
+) -> jstring {
+    let cid = get_string(&mut env, channel_id);
+    let mid = get_string(&mut env, message_id);
+    let text = get_string(&mut env, content);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.edit_message(&cid, &mid, &text))
+            .and_then(|v| Ok(serde_json::to_value(v)?))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeDeleteMessage(
+    mut env: JNIEnv,
+    _class: JClass,
+    channel_id: JString,
+    message_id: JString,
+) -> jstring {
+    let cid = get_string(&mut env, channel_id);
+    let mid = get_string(&mut env, message_id);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.delete_message(&cid, &mid))
+            .map(|_| ok_json(Value::Null))
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeToggleReaction(
+    mut env: JNIEnv,
+    _class: JClass,
+    channel_id: JString,
+    message_id: JString,
+    emoji: JString,
+    add: jboolean,
+) -> jstring {
+    let cid = get_string(&mut env, channel_id);
+    let mid = get_string(&mut env, message_id);
+    let em = get_string(&mut env, emoji);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.toggle_reaction(&cid, &mid, &em, add != 0))
+            .map(|_| ok_json(Value::Null))
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeTriggerTyping(
+    mut env: JNIEnv,
+    _class: JClass,
+    channel_id: JString,
+) -> jstring {
+    let cid = get_string(&mut env, channel_id);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.trigger_typing(&cid))
+            .map(|_| ok_json(Value::Null))
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeUpdatePresence(
+    mut env: JNIEnv,
+    _class: JClass,
+    status: JString,
+    custom_text: JString,
+) {
+    let st = get_string(&mut env, status);
+    let ct = get_string(&mut env, custom_text);
+    if let Ok(guard) = core_state().lock() {
+        if let Some(ref tx) = guard.gateway_tx {
+            let _ = tx.send(GatewayCmd::UpdatePresence {
+                status: st,
+                custom_text: if ct.is_empty() { None } else { Some(ct) },
+            });
+        }
+    }
+}

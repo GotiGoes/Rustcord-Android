@@ -1,0 +1,133 @@
+package app.rustcord.android
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+object RustCordBridge {
+    init {
+        System.loadLibrary("rustcord_android")
+        nativeInit()
+    }
+
+    @JvmStatic private external fun nativeInit()
+    @JvmStatic private external fun nativeConnect(token: String, locale: String, timezone: String): String
+    @JvmStatic private external fun nativeDisconnect()
+    @JvmStatic private external fun nativePollEvents(): String
+    @JvmStatic private external fun nativeGetGuilds(): String
+    @JvmStatic private external fun nativeGetGuildChannels(guildId: String): String
+    @JvmStatic private external fun nativeGetDmChannels(): String
+    @JvmStatic private external fun nativeGetMessages(channelId: String, beforeId: String): String
+    @JvmStatic private external fun nativeGetPinnedMessages(channelId: String): String
+    @JvmStatic private external fun nativeSendMessage(channelId: String, content: String, replyToId: String): String
+    @JvmStatic private external fun nativeSendAttachment(
+        channelId: String,
+        content: String,
+        filename: String,
+        bytes: ByteArray,
+        mimeType: String
+    ): String
+    @JvmStatic private external fun nativeEditMessage(channelId: String, messageId: String, content: String): String
+    @JvmStatic private external fun nativeDeleteMessage(channelId: String, messageId: String): String
+    @JvmStatic private external fun nativeToggleReaction(channelId: String, messageId: String, emoji: String, add: Boolean): String
+    @JvmStatic private external fun nativeTriggerTyping(channelId: String): String
+    @JvmStatic private external fun nativeUpdatePresence(status: String, customText: String)
+
+    private fun unwrapObject(raw: String): Result<JSONObject> = runCatching {
+        val obj = JSONObject(raw)
+        if (!obj.optBoolean("ok", false)) {
+            error(obj.optString("error", "Unknown RustCord error"))
+        }
+        obj.optJSONObject("data") ?: JSONObject()
+    }
+
+    private fun unwrapArray(raw: String): Result<JSONArray> = runCatching {
+        val obj = JSONObject(raw)
+        if (!obj.optBoolean("ok", false)) {
+            error(obj.optString("error", "Unknown RustCord error"))
+        }
+        obj.optJSONArray("data") ?: JSONArray()
+    }
+
+    private fun unwrapUnit(raw: String): Result<Unit> = runCatching {
+        val obj = JSONObject(raw)
+        if (!obj.optBoolean("ok", false)) {
+            error(obj.optString("error", "Unknown RustCord error"))
+        }
+    }
+
+    suspend fun connect(token: String, locale: String, timezone: String): Result<DiscordUser> =
+        withContext(Dispatchers.IO) {
+            unwrapObject(nativeConnect(token, locale, timezone)).map { DiscordParsers.parseUser(it) }
+        }
+
+    fun disconnect() {
+        nativeDisconnect()
+    }
+
+    suspend fun pollEvents(): JSONArray = withContext(Dispatchers.IO) {
+        runCatching { JSONArray(nativePollEvents()) }.getOrElse { JSONArray() }
+    }
+
+    suspend fun getGuilds(): Result<List<DiscordGuild>> = withContext(Dispatchers.IO) {
+        unwrapArray(nativeGetGuilds()).map { DiscordParsers.parseGuilds(it) }
+    }
+
+    suspend fun getGuildChannels(guildId: String): Result<List<DiscordChannel>> = withContext(Dispatchers.IO) {
+        unwrapArray(nativeGetGuildChannels(guildId)).map { DiscordParsers.parseChannels(it) }
+    }
+
+    suspend fun getDmChannels(): Result<List<DiscordChannel>> = withContext(Dispatchers.IO) {
+        unwrapArray(nativeGetDmChannels()).map { DiscordParsers.parseChannels(it) }
+    }
+
+    suspend fun getMessages(channelId: String, beforeId: String = ""): Result<List<DiscordMessage>> =
+        withContext(Dispatchers.IO) {
+            unwrapArray(nativeGetMessages(channelId, beforeId)).map { DiscordParsers.parseMessages(it) }
+        }
+
+    suspend fun getPinnedMessages(channelId: String): Result<List<DiscordMessage>> =
+        withContext(Dispatchers.IO) {
+            unwrapArray(nativeGetPinnedMessages(channelId)).map { DiscordParsers.parseMessages(it) }
+        }
+
+    suspend fun sendMessage(channelId: String, content: String, replyToId: String = ""): Result<DiscordMessage> =
+        withContext(Dispatchers.IO) {
+            unwrapObject(nativeSendMessage(channelId, content, replyToId)).map { DiscordParsers.parseMessage(it) }
+        }
+
+    suspend fun sendAttachment(
+        channelId: String,
+        content: String,
+        filename: String,
+        bytes: ByteArray,
+        mimeType: String
+    ): Result<DiscordMessage> = withContext(Dispatchers.IO) {
+        unwrapObject(nativeSendAttachment(channelId, content, filename, bytes, mimeType))
+            .map { DiscordParsers.parseMessage(it) }
+    }
+
+    suspend fun editMessage(channelId: String, messageId: String, content: String): Result<DiscordMessage> =
+        withContext(Dispatchers.IO) {
+            unwrapObject(nativeEditMessage(channelId, messageId, content)).map { DiscordParsers.parseMessage(it) }
+        }
+
+    suspend fun deleteMessage(channelId: String, messageId: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            unwrapUnit(nativeDeleteMessage(channelId, messageId))
+        }
+
+    suspend fun toggleReaction(channelId: String, messageId: String, emoji: String, add: Boolean): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            unwrapUnit(nativeToggleReaction(channelId, messageId, emoji, add))
+        }
+
+    suspend fun triggerTyping(channelId: String) = withContext(Dispatchers.IO) {
+        nativeTriggerTyping(channelId)
+    }
+
+    fun updatePresence(status: String, customText: String = "") {
+        nativeUpdatePresence(status, customText)
+    }
+}
