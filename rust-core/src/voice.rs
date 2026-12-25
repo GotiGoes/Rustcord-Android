@@ -840,19 +840,6 @@ pub fn spawn_voice_session(
                                         }
                                     }
                                 }
-                                // Op 12: Video -> map remote video_ssrc -> user_id
-                                12 => {
-                                    if let (Some(uid_str), Some(vssrc)) = (
-                                        v.pointer("/d/user_id").and_then(|u| u.as_str()),
-                                        v.pointer("/d/video_ssrc").and_then(|s| s.as_u64()),
-                                    ) {
-                                        if let Ok(uid_u64) = uid_str.parse::<u64>() {
-                                            if vssrc != 0 {
-                                                video_ssrc_to_user.insert(vssrc as u32, uid_u64);
-                                            }
-                                        }
-                                    }
-                                }
                                 // Op 5: Speaking -> map remote user SSRC + forward UI speaking event
                                 5 => {
                                     if let Some(d) = v.get("d") {
@@ -879,16 +866,21 @@ pub fn spawn_voice_session(
                                         let _ = dave.connect_users(&parsed);
                                     }
                                 }
-                                // Op 12: Client Connect with audio_ssrc
+                                // Op 12: Client Connect / Video with audio_ssrc and video_ssrc
                                 12 => {
-                                    if let (Some(uid_str), Some(ssrc_val)) = (
-                                        v.pointer("/d/user_id").and_then(|u| u.as_str()),
-                                        v.pointer("/d/audio_ssrc").and_then(|s| s.as_u64()),
-                                    ) {
+                                    if let Some(uid_str) = v.pointer("/d/user_id").and_then(|u| u.as_str()) {
                                         if let Ok(uid) = uid_str.parse::<u64>() {
-                                            if uid != user_id_u64 && ssrc_val > 0 {
-                                                ssrc_to_user.insert(ssrc_val as u32, uid);
-                                                let _ = dave.connect_users(&[uid]);
+                                            if let Some(ssrc_val) = v.pointer("/d/audio_ssrc").and_then(|s| s.as_u64()) {
+                                                if uid != user_id_u64 && ssrc_val > 0 {
+                                                    ssrc_to_user.insert(ssrc_val as u32, uid);
+                                                    let _ = dave.connect_users(&[uid]);
+                                                }
+                                            }
+                                            if let Some(vssrc) = v.pointer("/d/video_ssrc").and_then(|s| s.as_u64()) {
+                                                if uid != user_id_u64 && vssrc > 0 {
+                                                    video_ssrc_to_user.insert(vssrc as u32, uid);
+                                                    let _ = dave.connect_users(&[uid]);
+                                                }
                                             }
                                         }
                                     }
@@ -898,6 +890,7 @@ pub fn spawn_voice_session(
                                     if let Some(uid_str) = v.pointer("/d/user_id").and_then(|u| u.as_str()) {
                                         if let Ok(uid) = uid_str.parse::<u64>() {
                                             ssrc_to_user.retain(|_, v_uid| *v_uid != uid);
+                                            video_ssrc_to_user.retain(|_, v_uid| *v_uid != uid);
                                             dave.disconnect_user(uid);
                                         }
                                     }

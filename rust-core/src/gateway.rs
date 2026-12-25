@@ -198,7 +198,7 @@ pub fn spawn_gateway(
                                         presence.status = status;
                                         presence.custom_text = custom_text;
                                     }
-                                    Some(GatewayCmd::VoiceStateUpdate { guild_id, channel_id, self_mute, self_deaf }) => {
+                                    Some(GatewayCmd::VoiceStateUpdate { guild_id, channel_id, self_mute, self_deaf, self_video }) => {
                                         if channel_id.is_none() {
                                             pending_voice.clear_all();
                                             push_event(&event_queue, "VOICE_STATUS", json!({ "state": "DISCONNECTED" }));
@@ -209,8 +209,10 @@ pub fn spawn_gateway(
                                             pending_voice.channel_id = channel_id;
                                             pending_voice.self_mute = self_mute;
                                             pending_voice.self_deaf = self_deaf;
+                                            pending_voice.self_video = self_video;
                                         }
                                     }
+                                    Some(GatewayCmd::StreamCreate { .. } | GatewayCmd::StreamDelete { .. }) => {}
                                 }
                             }
                         }
@@ -604,7 +606,7 @@ async fn run_session(
                                 push_event(event_queue, "VOICE_STATE_UPDATE", data);
                             }
                             "STREAM_CREATE" | "STREAM_DELETE" | "STREAM_SERVER_UPDATE" => {
-                                push_event(event_queue, &t_name, data);
+                                push_event(event_queue, event_name, data);
                             }
                             "VOICE_SERVER_UPDATE" => {
                                 pending_voice.token = data.get("token").and_then(|s| s.as_str()).map(|s| s.to_string());
