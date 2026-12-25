@@ -56,10 +56,23 @@ data class RustCordUiState(
     val typingUsers: Map<String, Long> = emptyMap(),
     val compactMode: Boolean = false,
     val themeMode: String = "dark",
+    val accentColor: String = "blurple",
     val fontScale: Float = 1.0f,
+    val messageDensity: String = "cozy",
+    val avatarShape: String = "circle",
+    val use24HourTime: Boolean = true,
+    val highlightMentions: Boolean = true,
+    val showEmbeds: Boolean = true,
+    val showTypingIndicators: Boolean = true,
+    val sendTypingIndicator: Boolean = true,
+    val confirmBeforeDelete: Boolean = true,
+    val developerMode: Boolean = false,
     val soundEffectsEnabled: Boolean = true,
     val autoPlayVideos: Boolean = true,
     val showMediaPreviews: Boolean = true,
+    val voiceVadThreshold: Float = 220f,
+    val voiceBitrateKbps: Int = 64,
+    val autoMuteOnVoiceJoin: Boolean = false,
     val voiceStatus: VoiceStatus = VoiceStatus.DISCONNECTED,
     val voiceDaveE2ee: Boolean = false,
     val activeVoiceChannel: DiscordChannel? = null,
@@ -88,10 +101,23 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
             hasSavedToken = storage.loadToken() != null,
             compactMode = storage.isCompactMode(),
             themeMode = storage.getThemeMode(),
+            accentColor = storage.getAccentColor(),
             fontScale = storage.getFontScale(),
+            messageDensity = storage.getMessageDensity(),
+            avatarShape = storage.getAvatarShape(),
+            use24HourTime = storage.isUse24HourTime(),
+            highlightMentions = storage.isHighlightMentions(),
+            showEmbeds = storage.isShowEmbeds(),
+            showTypingIndicators = storage.isShowTypingIndicators(),
+            sendTypingIndicator = storage.isSendTypingIndicator(),
+            confirmBeforeDelete = storage.isConfirmBeforeDelete(),
+            developerMode = storage.isDeveloperMode(),
             soundEffectsEnabled = storage.isSoundEffectsEnabled(),
             autoPlayVideos = storage.isAutoPlayVideos(),
-            showMediaPreviews = storage.isShowMediaPreviews()
+            showMediaPreviews = storage.isShowMediaPreviews(),
+            voiceVadThreshold = storage.getVoiceVadThreshold(),
+            voiceBitrateKbps = storage.getVoiceBitrateKbps(),
+            autoMuteOnVoiceJoin = storage.isAutoMuteOnVoiceJoin()
         )
     )
     val state: StateFlow<RustCordUiState> = _state.asStateFlow()
@@ -108,13 +134,27 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         hasSavedToken = hasSavedToken,
         compactMode = storage.isCompactMode(),
         themeMode = storage.getThemeMode(),
+        accentColor = storage.getAccentColor(),
         fontScale = storage.getFontScale(),
+        messageDensity = storage.getMessageDensity(),
+        avatarShape = storage.getAvatarShape(),
+        use24HourTime = storage.isUse24HourTime(),
+        highlightMentions = storage.isHighlightMentions(),
+        showEmbeds = storage.isShowEmbeds(),
+        showTypingIndicators = storage.isShowTypingIndicators(),
+        sendTypingIndicator = storage.isSendTypingIndicator(),
+        confirmBeforeDelete = storage.isConfirmBeforeDelete(),
+        developerMode = storage.isDeveloperMode(),
         soundEffectsEnabled = storage.isSoundEffectsEnabled(),
         autoPlayVideos = storage.isAutoPlayVideos(),
-        showMediaPreviews = storage.isShowMediaPreviews()
+        showMediaPreviews = storage.isShowMediaPreviews(),
+        voiceVadThreshold = storage.getVoiceVadThreshold(),
+        voiceBitrateKbps = storage.getVoiceBitrateKbps(),
+        autoMuteOnVoiceJoin = storage.isAutoMuteOnVoiceJoin()
     )
 
     init {
+        voiceAudioEngine.setAudioTuning(storage.getVoiceVadThreshold(), storage.getVoiceBitrateKbps())
         storage.loadToken()?.let { saved ->
             login(saved)
         }
@@ -389,17 +429,20 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
 
     fun joinVoiceChannel(channel: DiscordChannel) {
         val gid = channel.guildId ?: return
-        val guildName = _state.value.guilds.firstOrNull { it.id == gid }?.name
-        val mute = _state.value.voiceSelfMute
-        val deaf = _state.value.voiceSelfDeaf
+        val cur = _state.value
+        val guildName = cur.guilds.firstOrNull { it.id == gid }?.name
+        val mute = if (cur.autoMuteOnVoiceJoin) true else cur.voiceSelfMute
+        val deaf = cur.voiceSelfDeaf
         _state.update {
             it.copy(
                 activeVoiceChannel = channel,
                 activeVoiceGuildName = guildName,
+                voiceSelfMute = mute,
                 voiceStatus = VoiceStatus.CONNECTING,
                 showVoiceSheet = true
             )
         }
+        voiceAudioEngine.setMuteDeaf(mute, deaf)
         RustCordBridge.joinVoice(gid, channel.id, mute, deaf)
     }
 
@@ -553,7 +596,9 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun onComposerTextChanged(text: String) {
-        val ch = _state.value.selectedChannel ?: return
+        val s = _state.value
+        if (!s.sendTypingIndicator) return
+        val ch = s.selectedChannel ?: return
         val now = System.currentTimeMillis()
         if (text.isNotBlank() && now - lastTypingSentMs > 7_000L) {
             lastTypingSentMs = now
@@ -710,6 +755,103 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
     fun setShowMediaPreviews(enabled: Boolean) {
         storage.setShowMediaPreviews(enabled)
         _state.update { it.copy(showMediaPreviews = enabled) }
+    }
+
+    fun setAccentColor(accent: String) {
+        storage.setAccentColor(accent)
+        _state.update { it.copy(accentColor = accent) }
+    }
+
+    fun setMessageDensity(density: String) {
+        storage.setMessageDensity(density)
+        _state.update { it.copy(messageDensity = density) }
+    }
+
+    fun setAvatarShape(shape: String) {
+        storage.setAvatarShape(shape)
+        _state.update { it.copy(avatarShape = shape) }
+    }
+
+    fun setUse24HourTime(enabled: Boolean) {
+        storage.setUse24HourTime(enabled)
+        _state.update { it.copy(use24HourTime = enabled) }
+    }
+
+    fun setHighlightMentions(enabled: Boolean) {
+        storage.setHighlightMentions(enabled)
+        _state.update { it.copy(highlightMentions = enabled) }
+    }
+
+    fun setShowEmbeds(enabled: Boolean) {
+        storage.setShowEmbeds(enabled)
+        _state.update { it.copy(showEmbeds = enabled) }
+    }
+
+    fun setShowTypingIndicators(enabled: Boolean) {
+        storage.setShowTypingIndicators(enabled)
+        _state.update { it.copy(showTypingIndicators = enabled) }
+    }
+
+    fun setSendTypingIndicator(enabled: Boolean) {
+        storage.setSendTypingIndicator(enabled)
+        _state.update { it.copy(sendTypingIndicator = enabled) }
+    }
+
+    fun setConfirmBeforeDelete(enabled: Boolean) {
+        storage.setConfirmBeforeDelete(enabled)
+        _state.update { it.copy(confirmBeforeDelete = enabled) }
+    }
+
+    fun setDeveloperMode(enabled: Boolean) {
+        storage.setDeveloperMode(enabled)
+        _state.update { it.copy(developerMode = enabled) }
+    }
+
+    fun setVoiceVadThreshold(value: Float) {
+        val clamped = value.coerceIn(80f, 800f)
+        storage.setVoiceVadThreshold(clamped)
+        voiceAudioEngine.setAudioTuning(clamped, _state.value.voiceBitrateKbps)
+        _state.update { it.copy(voiceVadThreshold = clamped) }
+    }
+
+    fun setVoiceBitrateKbps(kbps: Int) {
+        val clamped = kbps.coerceIn(32, 96)
+        storage.setVoiceBitrateKbps(clamped)
+        voiceAudioEngine.setAudioTuning(_state.value.voiceVadThreshold, clamped)
+        _state.update { it.copy(voiceBitrateKbps = clamped) }
+    }
+
+    fun setAutoMuteOnVoiceJoin(enabled: Boolean) {
+        storage.setAutoMuteOnVoiceJoin(enabled)
+        _state.update { it.copy(autoMuteOnVoiceJoin = enabled) }
+    }
+
+    fun resetSettingsToDefaults() {
+        storage.resetSettings()
+        voiceAudioEngine.setAudioTuning(220f, 64)
+        _state.update {
+            it.copy(
+                compactMode = false,
+                themeMode = "dark",
+                accentColor = "blurple",
+                fontScale = 1.0f,
+                messageDensity = "cozy",
+                avatarShape = "circle",
+                use24HourTime = true,
+                highlightMentions = true,
+                showEmbeds = true,
+                showTypingIndicators = true,
+                sendTypingIndicator = true,
+                confirmBeforeDelete = true,
+                developerMode = false,
+                soundEffectsEnabled = true,
+                autoPlayVideos = true,
+                showMediaPreviews = true,
+                voiceVadThreshold = 220f,
+                voiceBitrateKbps = 64,
+                autoMuteOnVoiceJoin = false
+            )
+        }
     }
 
     fun clearCache() {

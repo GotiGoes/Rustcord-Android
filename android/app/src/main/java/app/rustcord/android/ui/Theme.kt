@@ -52,6 +52,40 @@ object RustCordColors {
         divider = Color(0xFF363D63)
     )
 
+    val CrimsonPalette = RustCordPalette(
+        railBg = Color(0xFF1D1318),
+        sidebarBg = Color(0xFF291A21),
+        chatBg = Color(0xFF311F27),
+        inputBg = Color(0xFF3D2731),
+        elevatedBg = Color(0xFF22151B),
+        divider = Color(0xFF4A303C)
+    )
+
+    val ForestPalette = RustCordPalette(
+        railBg = Color(0xFF111B16),
+        sidebarBg = Color(0xFF182620),
+        chatBg = Color(0xFF1E2E27),
+        inputBg = Color(0xFF263A31),
+        elevatedBg = Color(0xFF14201A),
+        divider = Color(0xFF31493E)
+    )
+
+    val AccentOptions: List<Triple<String, String, Color>> = listOf(
+        Triple("blurple", "Blurple", Color(0xFF5865F2)),
+        Triple("emerald", "Emerald", Color(0xFF23A55A)),
+        Triple("rose", "Rose", Color(0xFFEB459E)),
+        Triple("amber", "Amber", Color(0xFFF0B232)),
+        Triple("cyan", "Cyan", Color(0xFF00B0F4)),
+        Triple("crimson", "Crimson", Color(0xFFED4245)),
+        Triple("violet", "Violet", Color(0xFF9B59B6))
+    )
+
+    fun accentColorFor(key: String): Color =
+        AccentOptions.firstOrNull { it.first == key }?.third ?: Color(0xFF5865F2)
+
+    val MentionBg = Color(0x26FAA61A)
+    val MentionBar = Color(0xFFFAA61A)
+
     val RailBg = AshPalette.railBg
     val SidebarBg = AshPalette.sidebarBg
     val ChatBg = AshPalette.chatBg
@@ -73,13 +107,17 @@ val LocalRustCordPalette = staticCompositionLocalOf { RustCordColors.AshPalette 
 @Composable
 fun RustCordTheme(
     themeMode: String = "dark",
+    accentColor: String = "blurple",
     content: @Composable () -> Unit
 ) {
-    val palette = when (themeMode) {
+    val base = when (themeMode) {
         "amoled" -> RustCordColors.AmoledPalette
         "blurple" -> RustCordColors.BlurplePalette
+        "crimson" -> RustCordColors.CrimsonPalette
+        "forest" -> RustCordColors.ForestPalette
         else -> RustCordColors.AshPalette
     }
+    val palette = base.copy(blurple = RustCordColors.accentColorFor(accentColor))
 
     val scheme = darkColorScheme(
         primary = palette.blurple,

@@ -37,6 +37,8 @@ class VoiceAudioEngine(private val context: Context) {
     private val running = AtomicBoolean(false)
     @Volatile private var muted: Boolean = false
     @Volatile private var deafened: Boolean = false
+    @Volatile private var vadThreshold: Double = VAD_RMS_THRESHOLD
+    @Volatile private var bitrateBps: Int = 64_000
 
     private var captureThread: Thread? = null
     private var playbackThread: Thread? = null
@@ -46,6 +48,11 @@ class VoiceAudioEngine(private val context: Context) {
     fun setMuteDeaf(selfMute: Boolean, selfDeaf: Boolean) {
         muted = selfMute
         deafened = selfDeaf
+    }
+
+    fun setAudioTuning(vadRmsThreshold: Float, bitrateKbps: Int) {
+        vadThreshold = vadRmsThreshold.coerceIn(80f, 800f).toDouble()
+        bitrateBps = bitrateKbps.coerceIn(32, 96) * 1000
     }
 
     @Synchronized
@@ -112,8 +119,9 @@ class VoiceAudioEngine(private val context: Context) {
             if (recorder.state != AudioRecord.STATE_INITIALIZED) {
                 return
             }
+            var appliedBitrate = bitrateBps
             val encoder = OpusEncoder(SAMPLE_RATE, CHANNELS, OpusApplication.OPUS_APPLICATION_VOIP).apply {
-                bitrate = 64_000
+                bitrate = appliedBitrate
             }
             val monoBuf = ShortArray(FRAME_SAMPLES_PER_CH)
             val stereoBuf = ShortArray(STEREO_FRAME_SHORTS)
@@ -136,7 +144,12 @@ class VoiceAudioEngine(private val context: Context) {
                     sumSq += s * s
                 }
                 val rms = sqrt(sumSq / FRAME_SAMPLES_PER_CH)
-                if (rms >= VAD_RMS_THRESHOLD) {
+                val targetBitrate = bitrateBps
+                if (targetBitrate != appliedBitrate) {
+                    runCatching { encoder.bitrate = targetBitrate }
+                    appliedBitrate = targetBitrate
+                }
+                if (rms >= vadThreshold) {
                     hangover = VAD_HANGOVER_FRAMES
                 } else if (hangover > 0) {
                     hangover--

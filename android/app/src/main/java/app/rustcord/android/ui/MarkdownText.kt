@@ -16,7 +16,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 private val TOKEN_REGEX = Regex(
-    """(```[\s\S]*?```)|(https?://[^\s<>]+)|(\*\*[^*\n]+\*\*)|(__[^_\n]+__)|(\*[^*\n]+\*)|(~~[^~\n]+~~)|(\|\|[^|\n]+\|\|)|(`[^`\n]+`)|(<@!?(\d+)>|<#(\d+)>)"""
+    """(```[\s\S]*?```)|(https?://[^\s<>]+)|(\*\*[^*\n]+\*\*)|(__[^_\n]+__)|(\*[^*\n]+\*)|(~~[^~\n]+~~)|(\|\|[^|\n]+\|\|)|(`[^`\n]+`)|(<@!?(\d+)>|<#(\d+)>|(@(?:everyone|here)\b))"""
 )
 
 fun buildDiscordMarkdown(
@@ -128,6 +128,17 @@ fun buildDiscordMarkdown(
                 append(" #$name ")
                 pop()
             }
+            token == "@everyone" || token == "@here" -> {
+                pushStyle(
+                    SpanStyle(
+                        background = RustCordColors.MentionBar.copy(alpha = 0.28f),
+                        color = Color(0xFFFFD580),
+                        fontWeight = FontWeight.SemiBold
+                    )
+                )
+                append(" $token ")
+                pop()
+            }
             else -> append(token)
         }
         cursor = match.range.last + 1
@@ -142,19 +153,23 @@ fun buildDiscordMarkdown(
     }
 }
 
-private val TIME_FMT = DateTimeFormatter.ofPattern("HH:mm")
+private val TIME_FMT_24 = DateTimeFormatter.ofPattern("HH:mm")
+private val TIME_FMT_12 = DateTimeFormatter.ofPattern("h:mm a")
 private val DATE_HEADER_FMT = DateTimeFormatter.ofPattern("MMMM d, yyyy")
-private val SHORT_DATE_FMT = DateTimeFormatter.ofPattern("dd/MM/yy HH:mm")
+private val SHORT_DATE_FMT_24 = DateTimeFormatter.ofPattern("dd/MM/yy HH:mm")
+private val SHORT_DATE_FMT_12 = DateTimeFormatter.ofPattern("dd/MM/yy h:mm a")
 
-fun formatLocalTimestamp(iso: String): String {
+fun formatLocalTimestamp(iso: String, use24Hour: Boolean = true): String {
     return runCatching {
         val zoned = OffsetDateTime.parse(iso).atZoneSameInstant(ZoneId.systemDefault())
         val today = LocalDate.now()
         val msgDate = zoned.toLocalDate()
+        val timeFmt = if (use24Hour) TIME_FMT_24 else TIME_FMT_12
+        val dateFmt = if (use24Hour) SHORT_DATE_FMT_24 else SHORT_DATE_FMT_12
         when (msgDate) {
-            today -> "Today at ${zoned.format(TIME_FMT)}"
-            today.minusDays(1) -> "Yesterday at ${zoned.format(TIME_FMT)}"
-            else -> zoned.format(SHORT_DATE_FMT)
+            today -> "Today at ${zoned.format(timeFmt)}"
+            today.minusDays(1) -> "Yesterday at ${zoned.format(timeFmt)}"
+            else -> zoned.format(dateFmt)
         }
     }.getOrElse {
         if (iso.length >= 16) iso.substring(11, 16) else iso

@@ -1,6 +1,7 @@
 package app.rustcord.android.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -44,6 +45,7 @@ fun SettingsScreen(
     val clipboard = LocalClipboardManager.current
     var customStatusInput by remember(state.customStatusText) { mutableStateOf(state.customStatusText) }
     var showSignOutConfirm by remember { mutableStateOf(false) }
+    var showResetConfirm by remember { mutableStateOf(false) }
     var feedbackBanner by remember { mutableStateOf<String?>(null) }
 
     Scaffold(
@@ -102,7 +104,6 @@ fun SettingsScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column {
-                    // Banner header
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -242,16 +243,89 @@ fun SettingsScreen(
             }
 
             // Appearance Section
-            SettingsSectionHeader("APPEARANCE")
+            SettingsSectionHeader("APPEARANCE & CUSTOMIZATION")
             SettingsCard {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Text("Theme", color = palette.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                     Spacer(Modifier.height(8.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(listOf("dark" to "Ash Dark", "amoled" to "Midnight AMOLED", "blurple" to "Blurple")) { (key, label) ->
+                        items(
+                            listOf(
+                                "dark" to "Ash Dark",
+                                "amoled" to "Midnight AMOLED",
+                                "blurple" to "Blurple",
+                                "crimson" to "Crimson Dusk",
+                                "forest" to "Emerald Pine"
+                            )
+                        ) { (key, label) ->
                             FilterChip(
                                 selected = state.themeMode == key,
                                 onClick = { viewModel.setThemeMode(key) },
+                                label = { Text(label, fontSize = 12.sp) }
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(color = palette.divider)
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text("Accent Color", color = palette.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    Spacer(Modifier.height(10.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        items(RustCordColors.AccentOptions) { (key, label, swatch) ->
+                            val selected = state.accentColor == key
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.clickable { viewModel.setAccentColor(key) }
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(swatch)
+                                        .then(
+                                            if (selected) Modifier.border(2.5.dp, Color.White, CircleShape)
+                                            else Modifier
+                                        )
+                                ) {
+                                    if (selected) {
+                                        Icon(
+                                            Icons.Rounded.Check,
+                                            contentDescription = label,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                Text(label, color = if (selected) palette.textPrimary else palette.textMuted, fontSize = 10.5.sp)
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider(color = palette.divider)
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text("Avatar Shape", color = palette.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("circle" to "Circle", "rounded" to "Squircle", "square" to "Square").forEach { (key, label) ->
+                            FilterChip(
+                                selected = state.avatarShape == key,
+                                onClick = { viewModel.setAvatarShape(key) },
+                                label = { Text(label, fontSize = 12.sp) }
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(color = palette.divider)
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text("Message Spacing", color = palette.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("tight" to "Tight", "cozy" to "Cozy", "spacious" to "Spacious").forEach { (key, label) ->
+                            FilterChip(
+                                selected = state.messageDensity == key,
+                                onClick = { viewModel.setMessageDensity(key) },
                                 label = { Text(label, fontSize = 12.sp) }
                             )
                         }
@@ -280,13 +354,65 @@ fun SettingsScreen(
                 }
             }
 
+            // Chat & Messages Section
+            SettingsSectionHeader("CHAT & MESSAGES")
+            SettingsCard {
+                SettingsToggleRow(
+                    icon = Icons.Rounded.Schedule,
+                    title = "24-Hour Timestamps",
+                    subtitle = "Use 24-hour clock format (14:30 vs 2:30 PM)",
+                    checked = state.use24HourTime,
+                    onCheckedChange = { viewModel.setUse24HourTime(it) }
+                )
+                HorizontalDivider(color = palette.divider)
+                SettingsToggleRow(
+                    icon = Icons.Rounded.AlternateEmail,
+                    title = "Highlight Mentions",
+                    subtitle = "Highlight messages that ping you, @everyone, or @here",
+                    checked = state.highlightMentions,
+                    onCheckedChange = { viewModel.setHighlightMentions(it) }
+                )
+                HorizontalDivider(color = palette.divider)
+                SettingsToggleRow(
+                    icon = Icons.Rounded.Article,
+                    title = "Show Link Embeds",
+                    subtitle = "Display rich link preview cards in chat",
+                    checked = state.showEmbeds,
+                    onCheckedChange = { viewModel.setShowEmbeds(it) }
+                )
+                HorizontalDivider(color = palette.divider)
+                SettingsToggleRow(
+                    icon = Icons.Rounded.Keyboard,
+                    title = "Show Typing Indicators",
+                    subtitle = "Display when others are typing in the current channel",
+                    checked = state.showTypingIndicators,
+                    onCheckedChange = { viewModel.setShowTypingIndicators(it) }
+                )
+                HorizontalDivider(color = palette.divider)
+                SettingsToggleRow(
+                    icon = Icons.Rounded.VisibilityOff,
+                    title = "Send Typing Indicator",
+                    subtitle = "Let others see when you are typing a message",
+                    checked = state.sendTypingIndicator,
+                    onCheckedChange = { viewModel.setSendTypingIndicator(it) }
+                )
+                HorizontalDivider(color = palette.divider)
+                SettingsToggleRow(
+                    icon = Icons.Rounded.DeleteOutline,
+                    title = "Confirm Before Deleting",
+                    subtitle = "Ask for confirmation before deleting your messages",
+                    checked = state.confirmBeforeDelete,
+                    onCheckedChange = { viewModel.setConfirmBeforeDelete(it) }
+                )
+            }
+
             // Voice, Video & Sounds Section
             SettingsSectionHeader("VOICE, VIDEO & SOUNDS")
             SettingsCard {
                 SettingsToggleRow(
                     icon = Icons.Rounded.NotificationsActive,
                     title = "Message Notification Sounds",
-                    subtitle = "Play chime on incoming messages (muted in DND)",
+                    subtitle = "Play chime on DMs and mentions (muted in DND)",
                     checked = state.soundEffectsEnabled,
                     onCheckedChange = { viewModel.setSoundEffectsEnabled(it) }
                 )
@@ -306,11 +432,59 @@ fun SettingsScreen(
                     checked = state.showMediaPreviews,
                     onCheckedChange = { viewModel.setShowMediaPreviews(it) }
                 )
+                HorizontalDivider(color = palette.divider)
+                SettingsToggleRow(
+                    icon = Icons.Rounded.MicOff,
+                    title = "Auto-Mute on Voice Join",
+                    subtitle = "Join voice channels muted by default",
+                    checked = state.autoMuteOnVoiceJoin,
+                    onCheckedChange = { viewModel.setAutoMuteOnVoiceJoin(it) }
+                )
+                HorizontalDivider(color = palette.divider)
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text("Voice Opus Bitrate", color = palette.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(32 to "32 kbps", 64 to "64 kbps", 96 to "96 kbps").forEach { (kbps, label) ->
+                            FilterChip(
+                                selected = state.voiceBitrateKbps == kbps,
+                                onClick = { viewModel.setVoiceBitrateKbps(kbps) },
+                                label = { Text(label, fontSize = 12.sp) }
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(color = palette.divider)
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Mic Voice Activity Threshold", color = palette.textPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                        Text("${state.voiceVadThreshold.roundToInt()} RMS", color = palette.textMuted, fontSize = 13.sp)
+                    }
+                    Text(
+                        "Lower = more sensitive, higher = filters background noise",
+                        color = palette.textMuted,
+                        fontSize = 11.5.sp
+                    )
+                    Slider(
+                        value = state.voiceVadThreshold,
+                        onValueChange = { viewModel.setVoiceVadThreshold(it) },
+                        valueRange = 80f..800f,
+                        steps = 11
+                    )
+                }
             }
 
-            // Diagnostics & Account Section
-            SettingsSectionHeader("CONNECTION & ACCOUNT")
+            // Diagnostics, Developer & Account Section
+            SettingsSectionHeader("DEVELOPER, CONNECTION & ACCOUNT")
             SettingsCard {
+                SettingsToggleRow(
+                    icon = Icons.Rounded.Code,
+                    title = "Developer Mode",
+                    subtitle = "Show Copy Message ID and Channel ID actions",
+                    checked = state.developerMode,
+                    onCheckedChange = { viewModel.setDeveloperMode(it) }
+                )
+                HorizontalDivider(color = palette.divider)
                 val gwLabel = when (state.connectionStatus) {
                     ConnectionStatus.CONNECTED -> "Connected to Discord Gateway v9"
                     ConnectionStatus.CONNECTING -> "Connecting…"
@@ -339,9 +513,16 @@ fun SettingsScreen(
                 )
                 HorizontalDivider(color = palette.divider)
                 SettingsActionRow(
+                    icon = Icons.Rounded.RestartAlt,
+                    title = "Reset Settings to Defaults",
+                    subtitle = "Restore theme, chat, and voice preferences",
+                    onClick = { showResetConfirm = true }
+                )
+                HorizontalDivider(color = palette.divider)
+                SettingsActionRow(
                     icon = Icons.Rounded.Info,
                     title = "RustCord Android",
-                    subtitle = "v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE}) • Rust JNI + Compose",
+                    subtitle = "v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE}) • Rust JNI + DAVE E2EE",
                     onClick = {}
                 )
             }
@@ -361,6 +542,29 @@ fun SettingsScreen(
 
             Spacer(Modifier.height(16.dp))
         }
+    }
+
+    if (showResetConfirm) {
+        AlertDialog(
+            onDismissRequest = { showResetConfirm = false },
+            containerColor = palette.sidebarBg,
+            title = { Text("Reset all settings?", color = palette.textPrimary) },
+            text = { Text("Appearance, chat, and voice settings will return to defaults. You will stay signed in.", color = palette.textSecondary) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showResetConfirm = false
+                        viewModel.resetSettingsToDefaults()
+                        feedbackBanner = "Settings reset to defaults"
+                    }
+                ) {
+                    Text("Reset", color = palette.blurple)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetConfirm = false }) { Text("Cancel") }
+            }
+        )
     }
 
     if (showSignOutConfirm) {
@@ -450,7 +654,7 @@ private fun SettingsActionRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .padding(horizontal = 14.dp, vertical = 13.dp)
     ) {
         Icon(icon, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(22.dp))
         Spacer(Modifier.width(14.dp))

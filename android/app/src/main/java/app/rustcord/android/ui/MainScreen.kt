@@ -25,6 +25,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -58,9 +60,23 @@ fun MainScreen(
     val channelDrafts = remember { mutableStateMapOf<String, String>() }
     var composerText by remember { mutableStateOf("") }
     var showEmojiBar by remember { mutableStateOf(false) }
+    var showFormatBar by remember { mutableStateOf(false) }
     var selectedMessageForMenu by remember { mutableStateOf<DiscordMessage?>(null) }
+    var messagePendingDelete by remember { mutableStateOf<DiscordMessage?>(null) }
     var lightboxImageUrl by remember { mutableStateOf<String?>(null) }
     var activeVideo by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    val appendToComposer: (String) -> Unit = { snippet ->
+        val next = if (composerText.isEmpty() || composerText.endsWith(" ") || composerText.endsWith("\n")) {
+            composerText + snippet
+        } else {
+            "$composerText $snippet"
+        }
+        composerText = next
+        state.selectedChannel?.id?.let { cid ->
+            if (state.editingMessage == null) channelDrafts[cid] = next
+        }
+    }
 
     LaunchedEffect(state.selectedChannel?.id) {
         val cid = state.selectedChannel?.id
@@ -315,11 +331,17 @@ fun MainScreen(
                             }
                             MessageFeed(
                                 channel = state.selectedChannel,
+                                currentUserId = state.currentUser?.id,
                                 messages = state.messages,
                                 userLookup = userLookup,
                                 channelLookup = channelLookup,
                                 compactMode = state.compactMode,
                                 fontScale = state.fontScale,
+                                messageDensity = state.messageDensity,
+                                avatarShape = state.avatarShape,
+                                use24HourTime = state.use24HourTime,
+                                highlightMentions = state.highlightMentions,
+                                showEmbeds = state.showEmbeds,
                                 showMediaPreviews = state.showMediaPreviews,
                                 isLoadingOlder = state.isLoadingOlder,
                                 onLoadOlder = { viewModel.loadOlderMessages() },
@@ -336,7 +358,7 @@ fun MainScreen(
                 }
 
                 // Typing indicator
-                if (state.typingUsers.isNotEmpty()) {
+                if (state.showTypingIndicators && state.typingUsers.isNotEmpty()) {
                     val names = state.typingUsers.keys.take(3).joinToString(", ")
                     val suffix = if (state.typingUsers.size == 1) "is typing…" else "are typing…"
                     Text(
@@ -346,6 +368,204 @@ fun MainScreen(
                         fontStyle = FontStyle.Italic,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
                     )
+                }
+
+                // Live @Member and #Channel Mention Autocomplete Tray
+                if (state.selectedChannel != null) {
+                    val activeToken = remember(composerText) {
+                        val lastSpace = composerText.lastIndexOfAny(charArrayOf(' ', '\n'))
+                        val word = composerText.substring(lastSpace + 1)
+                        if (word.startsWith("@") || word.startsWith("#")) {
+                            (lastSpace + 1) to word
+                        } else null
+                    }
+                    if (activeToken != null) {
+                        val (tokenStart, word) = activeToken
+                        val prefix = word[0]
+                        val query = word.substring(1).lowercase()
+
+                        if (prefix == '@') {
+                            val mentionUsers = remember(state.messages, state.dmChannels, state.selectedChannel, state.currentUser) {
+                                val map = LinkedHashMap<String, DiscordUser>()
+                                state.selectedChannel.recipients.forEach { map[it.id] = it }
+                                state.messages.asReversed().forEach { map[it.author.id] = it.author }
+                                state.dmChannels.forEach { dm -> dm.recipients.forEach { map[it.id] = it } }
+                                state.currentUser?.let { map[it.id] = it }
+                                map.values.toList()
+                            }
+                            val matchedUsers = remember(mentionUsers, query) {
+                                mentionUsers.filter {
+                                    query.isEmpty() ||
+                                        it.displayName.lowercase().contains(query) ||
+                                        it.username.lowercase().contains(query)
+                                }.take(8)
+                            }
+                            val isServer = state.selectedChannel.guildId != null
+                            val showEveryone = isServer && (query.isEmpty() || "everyone".startsWith(query))
+                            val showHere = isServer && (query.isEmpty() || "here".startsWith(query))
+
+                            if (matchedUsers.isNotEmpty() || showEveryone || showHere) {
+                                Surface(
+                                    color = LocalRustCordPalette.current.elevatedBg,
+                                    tonalElevation = 4.dp,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                                        Text(
+                                            text = "MENTION MEMBERS",
+                                            color = LocalRustCordPalette.current.textMuted,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                                        )
+                                        LazyColumn(modifier = Modifier.heightIn(max = 190.dp)) {
+                                            items(matchedUsers, key = { it.id }) { u ->
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clickable {
+                                                            val replaced = composerText.substring(0, tokenStart) + "<@${u.id}> "
+                                                            composerText = replaced
+                                                            if (state.editingMessage == null) channelDrafts[state.selectedChannel.id] = replaced
+                                                        }
+                                                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                                                ) {
+                                                    UserAvatar(u, size = 26, avatarShape = state.avatarShape)
+                                                    Spacer(Modifier.width(10.dp))
+                                                    Text(
+                                                        text = u.displayName,
+                                                        color = LocalRustCordPalette.current.textPrimary,
+                                                        fontSize = 13.5.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                    Text(
+                                                        text = "@${u.username}",
+                                                        color = LocalRustCordPalette.current.textMuted,
+                                                        fontSize = 11.5.sp
+                                                    )
+                                                }
+                                            }
+                                            if (showEveryone) {
+                                                item(key = "mention_everyone") {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .clickable {
+                                                                val replaced = composerText.substring(0, tokenStart) + "@everyone "
+                                                                composerText = replaced
+                                                                if (state.editingMessage == null) channelDrafts[state.selectedChannel.id] = replaced
+                                                            }
+                                                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                                                    ) {
+                                                        Icon(Icons.Rounded.Campaign, contentDescription = null, tint = RustCordColors.MentionBar, modifier = Modifier.size(22.dp))
+                                                        Spacer(Modifier.width(10.dp))
+                                                        Text("@everyone", color = LocalRustCordPalette.current.textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                                        Text("Notify all members", color = LocalRustCordPalette.current.textMuted, fontSize = 11.sp)
+                                                    }
+                                                }
+                                            }
+                                            if (showHere) {
+                                                item(key = "mention_here") {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .clickable {
+                                                                val replaced = composerText.substring(0, tokenStart) + "@here "
+                                                                composerText = replaced
+                                                                if (state.editingMessage == null) channelDrafts[state.selectedChannel.id] = replaced
+                                                            }
+                                                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                                                    ) {
+                                                        Icon(Icons.Rounded.NotificationsActive, contentDescription = null, tint = RustCordColors.MentionBar, modifier = Modifier.size(22.dp))
+                                                        Spacer(Modifier.width(10.dp))
+                                                        Text("@here", color = LocalRustCordPalette.current.textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                                        Text("Notify online members", color = LocalRustCordPalette.current.textMuted, fontSize = 11.sp)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (prefix == '#' && state.selectedChannel.guildId != null) {
+                            val matchedChannels = remember(state.activeChannels, query) {
+                                state.activeChannels.filter {
+                                    !it.isCategory && (query.isEmpty() || it.displayName.lowercase().contains(query))
+                                }.take(8)
+                            }
+                            if (matchedChannels.isNotEmpty()) {
+                                Surface(
+                                    color = LocalRustCordPalette.current.elevatedBg,
+                                    tonalElevation = 4.dp,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                                        Text(
+                                            text = "CHANNELS",
+                                            color = LocalRustCordPalette.current.textMuted,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                                        )
+                                        LazyColumn(modifier = Modifier.heightIn(max = 180.dp)) {
+                                            items(matchedChannels, key = { it.id }) { chItem ->
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clickable {
+                                                            val replaced = composerText.substring(0, tokenStart) + "<#${chItem.id}> "
+                                                            composerText = replaced
+                                                            if (state.editingMessage == null) channelDrafts[state.selectedChannel.id] = replaced
+                                                        }
+                                                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                                                ) {
+                                                    Icon(
+                                                        if (chItem.isVoice) Icons.Rounded.VolumeUp else Icons.Rounded.Tag,
+                                                        contentDescription = null,
+                                                        tint = LocalRustCordPalette.current.textMuted,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                    Spacer(Modifier.width(10.dp))
+                                                    Text(chItem.displayName, color = LocalRustCordPalette.current.textPrimary, fontSize = 13.5.sp)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Quick Markdown Formatting Bar
+                if (showFormatBar && state.selectedChannel != null) {
+                    Surface(color = LocalRustCordPalette.current.elevatedBg, modifier = Modifier.fillMaxWidth()) {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val formatSnippets = listOf(
+                                "Bold" to "**text**",
+                                "Italic" to "*text*",
+                                "Strike" to "~~text~~",
+                                "Code" to "`code`",
+                                "Block" to "```\ncode\n```",
+                                "Spoiler" to "||spoiler||",
+                                "Quote" to "> "
+                            )
+                            items(formatSnippets) { (label, snippet) ->
+                                AssistChip(
+                                    onClick = { appendToComposer(snippet) },
+                                    label = { Text(label, fontSize = 12.sp) }
+                                )
+                            }
+                        }
+                    }
                 }
 
                 // Quick Emoji Bar
@@ -361,7 +581,10 @@ fun MainScreen(
                                     fontSize = 22.sp,
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
-                                        .clickable { composerText += em }
+                                        .clickable {
+                                            composerText += em
+                                            if (state.editingMessage == null) channelDrafts[state.selectedChannel.id] = composerText
+                                        }
                                         .padding(6.dp)
                                 )
                             }
@@ -407,6 +630,24 @@ fun MainScreen(
                     }
                 }
 
+                if (state.selectedChannel != null && composerText.length >= 1500) {
+                    val overLimit = composerText.length > 2000
+                    Row(
+                        horizontalArrangement = Arrangement.End,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(LocalRustCordPalette.current.sidebarBg)
+                            .padding(horizontal = 16.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "${composerText.length} / 2000",
+                            color = if (overLimit) LocalRustCordPalette.current.dnd else LocalRustCordPalette.current.textMuted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
                 // Composer bar
                 if (state.selectedChannel != null) {
                     Row(
@@ -446,12 +687,35 @@ fun MainScreen(
                                 )
                             },
                             trailingIcon = {
-                                IconButton(onClick = { showEmojiBar = !showEmojiBar }) {
-                                    Icon(
-                                        Icons.Rounded.Mood,
-                                        contentDescription = "Quick emoji",
-                                        tint = if (showEmojiBar) RustCordColors.Blurple else RustCordColors.TextMuted
-                                    )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = {
+                                            showFormatBar = !showFormatBar
+                                            if (showFormatBar) showEmojiBar = false
+                                        },
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.TextFormat,
+                                            contentDescription = "Formatting",
+                                            tint = if (showFormatBar) LocalRustCordPalette.current.blurple else RustCordColors.TextMuted,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            showEmojiBar = !showEmojiBar
+                                            if (showEmojiBar) showFormatBar = false
+                                        },
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Mood,
+                                            contentDescription = "Quick emoji",
+                                            tint = if (showEmojiBar) LocalRustCordPalette.current.blurple else RustCordColors.TextMuted,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
                                 }
                             },
                             maxLines = 5,
@@ -481,9 +745,9 @@ fun MainScreen(
                                     }
                                 }
                             },
-                            enabled = composerText.isNotBlank() && !state.isSending,
+                            enabled = composerText.isNotBlank() && composerText.length <= 2000 && !state.isSending,
                             colors = IconButtonDefaults.filledIconButtonColors(
-                                containerColor = RustCordColors.Blurple,
+                                containerColor = LocalRustCordPalette.current.blurple,
                                 contentColor = Color.White
                             )
                         ) {
@@ -531,9 +795,31 @@ fun MainScreen(
                     viewModel.startReply(msg)
                     selectedMessageForMenu = null
                 }
-                SheetActionRow(Icons.Rounded.ContentCopy, "Copy Text") {
-                    clipboard.setText(AnnotatedString(msg.content))
+                SheetActionRow(Icons.Rounded.AlternateEmail, "Mention @${msg.author.displayName}") {
+                    appendToComposer("<@${msg.author.id}> ")
                     selectedMessageForMenu = null
+                }
+                if (msg.content.isNotBlank()) {
+                    SheetActionRow(Icons.Rounded.FormatQuote, "Quote Message") {
+                        val quoted = msg.content.lines().take(3).joinToString("\n") { "> $it" } + "\n"
+                        appendToComposer(quoted)
+                        selectedMessageForMenu = null
+                    }
+                    SheetActionRow(Icons.Rounded.ContentCopy, "Copy Text") {
+                        clipboard.setText(AnnotatedString(msg.content))
+                        selectedMessageForMenu = null
+                    }
+                }
+                SheetActionRow(Icons.Rounded.Link, "Copy Message Link") {
+                    val guildSeg = state.selectedChannel?.guildId ?: "@me"
+                    clipboard.setText(AnnotatedString("https://discord.com/channels/$guildSeg/${msg.channelId}/${msg.id}"))
+                    selectedMessageForMenu = null
+                }
+                if (state.developerMode) {
+                    SheetActionRow(Icons.Rounded.Tag, "Copy Message ID") {
+                        clipboard.setText(AnnotatedString(msg.id))
+                        selectedMessageForMenu = null
+                    }
                 }
                 SheetActionRow(
                     Icons.Rounded.PushPin,
@@ -548,7 +834,11 @@ fun MainScreen(
                         selectedMessageForMenu = null
                     }
                     SheetActionRow(Icons.Rounded.Delete, "Delete Message", tint = RustCordColors.Dnd) {
-                        viewModel.deleteMessage(msg)
+                        if (state.confirmBeforeDelete) {
+                            messagePendingDelete = msg
+                        } else {
+                            viewModel.deleteMessage(msg)
+                        }
                         selectedMessageForMenu = null
                     }
                 }
@@ -723,12 +1013,40 @@ fun MainScreen(
         )
     }
 
+    messagePendingDelete?.let { delMsg ->
+        AlertDialog(
+            onDismissRequest = { messagePendingDelete = null },
+            containerColor = LocalRustCordPalette.current.sidebarBg,
+            title = { Text("Delete message?", color = LocalRustCordPalette.current.textPrimary) },
+            text = {
+                Text(
+                    delMsg.content.take(120).ifBlank { "Are you sure you want to delete this message?" },
+                    color = LocalRustCordPalette.current.textSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.deleteMessage(delMsg)
+                        messagePendingDelete = null
+                    }
+                ) {
+                    Text("Delete", color = LocalRustCordPalette.current.dnd)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { messagePendingDelete = null }) { Text("Cancel") }
+            }
+        )
+    }
+
     state.inspectedUser?.let { profileUser ->
         UserProfileSheet(
             user = profileUser,
             isSelf = profileUser.id == state.currentUser?.id,
             onDismiss = { viewModel.closeUserProfile() },
-            onMessageUser = { viewModel.startDmWithUser(it) }
+            onMessageUser = { viewModel.startDmWithUser(it) },
+            onMentionUser = { u -> appendToComposer("<@${u.id}> ") }
         )
     }
 
@@ -746,7 +1064,8 @@ fun MainScreen(
             onSelectUser = { u ->
                 viewModel.closeMembersSheet()
                 viewModel.inspectUser(u)
-            }
+            },
+            onMentionUser = { u -> appendToComposer("<@${u.id}> ") }
         )
     }
 
@@ -1096,11 +1415,17 @@ private fun ServerRailItem(
 @Composable
 private fun MessageFeed(
     channel: DiscordChannel,
+    currentUserId: String?,
     messages: List<DiscordMessage>,
     userLookup: Map<String, String>,
     channelLookup: Map<String, String>,
     compactMode: Boolean,
     fontScale: Float,
+    messageDensity: String,
+    avatarShape: String,
+    use24HourTime: Boolean,
+    highlightMentions: Boolean,
+    showEmbeds: Boolean,
     showMediaPreviews: Boolean,
     isLoadingOlder: Boolean,
     onLoadOlder: () -> Unit,
@@ -1211,11 +1536,17 @@ private fun MessageFeed(
             }
             MessageRow(
                 message = msg,
+                currentUserId = currentUserId,
                 grouped = grouped,
                 userLookup = userLookup,
                 channelLookup = channelLookup,
                 compactMode = compactMode,
                 fontScale = fontScale,
+                messageDensity = messageDensity,
+                avatarShape = avatarShape,
+                use24HourTime = use24HourTime,
+                highlightMentions = highlightMentions,
+                showEmbeds = showEmbeds,
                 showMediaPreviews = showMediaPreviews,
                 onLongPress = { onLongPressMessage(msg) },
                 onToggleReaction = { onToggleReaction(msg, it) },
@@ -1265,11 +1596,17 @@ private fun DateDivider(dateText: String) {
 @Composable
 private fun MessageRow(
     message: DiscordMessage,
+    currentUserId: String?,
     grouped: Boolean,
     userLookup: Map<String, String>,
     channelLookup: Map<String, String>,
     compactMode: Boolean,
     fontScale: Float,
+    messageDensity: String,
+    avatarShape: String,
+    use24HourTime: Boolean,
+    highlightMentions: Boolean,
+    showEmbeds: Boolean,
     showMediaPreviews: Boolean,
     onLongPress: () -> Unit,
     onToggleReaction: (DiscordReaction) -> Unit,
@@ -1277,10 +1614,35 @@ private fun MessageRow(
     onVideoClick: (String, String) -> Unit,
     onUserClick: (DiscordUser) -> Unit
 ) {
-    val topPad = if (grouped) 2.dp else if (compactMode) 6.dp else 10.dp
+    val densityExtra = when (messageDensity) {
+        "tight" -> (-3).dp
+        "spacious" -> 5.dp
+        else -> 0.dp
+    }
+    val baseTopPad = if (grouped) 2.dp else if (compactMode) 6.dp else 10.dp
+    val topPad = (baseTopPad + densityExtra).coerceAtLeast(1.dp)
+    val mentionsMe = highlightMentions && (
+        (currentUserId != null && (message.content.contains("<@$currentUserId>") || message.content.contains("<@!$currentUserId>"))) ||
+            message.content.contains("@everyone") ||
+            message.content.contains("@here")
+        )
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .then(
+                if (mentionsMe) {
+                    Modifier
+                        .background(RustCordColors.MentionBg)
+                        .drawBehind {
+                            drawRect(
+                                color = RustCordColors.MentionBar,
+                                size = Size(3.dp.toPx(), size.height)
+                            )
+                        }
+                } else {
+                    Modifier
+                }
+            )
             .combinedClickable(onClick = {}, onLongClick = onLongPress)
             .padding(start = 14.dp, end = 14.dp, top = topPad, bottom = 2.dp)
     ) {
@@ -1309,7 +1671,7 @@ private fun MessageRow(
         Row(verticalAlignment = Alignment.Top) {
             if (!compactMode) {
                 if (!grouped) {
-                    Box(modifier = Modifier.clickable { onUserClick(message.author) }) { UserAvatar(message.author, size = 38) }
+                    Box(modifier = Modifier.clickable { onUserClick(message.author) }) { UserAvatar(message.author, size = 38, avatarShape = avatarShape) }
                 } else {
                     Spacer(Modifier.width(38.dp))
                 }
@@ -1343,7 +1705,7 @@ private fun MessageRow(
                         }
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = formatLocalTimestamp(message.timestamp),
+                            text = formatLocalTimestamp(message.timestamp, use24Hour = use24HourTime),
                             color = RustCordColors.TextMuted,
                             fontSize = 11.sp
                         )
@@ -1460,7 +1822,7 @@ private fun MessageRow(
                     }
                 }
 
-                message.embeds.forEach { emb ->
+                if (showEmbeds) message.embeds.forEach { emb ->
                     Spacer(Modifier.height(6.dp))
                     val accent = emb.color?.let { Color(0xFF000000.toInt() or it) } ?: RustCordColors.Blurple
                     Surface(
@@ -1547,10 +1909,15 @@ private fun MessageRow(
 }
 
 @Composable
-private fun UserAvatar(user: DiscordUser?, size: Int) {
+private fun UserAvatar(user: DiscordUser?, size: Int, avatarShape: String = "circle") {
+    val shape = when (avatarShape) {
+        "rounded" -> RoundedCornerShape(10.dp)
+        "square" -> RoundedCornerShape(4.dp)
+        else -> CircleShape
+    }
     Surface(
-        shape = CircleShape,
-        color = RustCordColors.Blurple,
+        shape = shape,
+        color = LocalRustCordPalette.current.blurple,
         modifier = Modifier.size(size.dp)
     ) {
         if (user?.avatarUrl != null) {

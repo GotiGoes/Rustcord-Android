@@ -31,7 +31,7 @@ class MainActivity : ComponentActivity() {
             val uiState by vm.state.collectAsState()
             var showSettings by remember { mutableStateOf(false) }
 
-            RustCordTheme(themeMode = uiState.themeMode) {
+            RustCordTheme(themeMode = uiState.themeMode, accentColor = uiState.accentColor) {
                 when {
                     !uiState.isLoggedIn -> {
                         showSettings = false

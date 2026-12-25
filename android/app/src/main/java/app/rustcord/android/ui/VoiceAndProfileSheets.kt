@@ -277,7 +277,8 @@ fun UserProfileSheet(
     user: DiscordUser,
     isSelf: Boolean,
     onDismiss: () -> Unit,
-    onMessageUser: (DiscordUser) -> Unit
+    onMessageUser: (DiscordUser) -> Unit,
+    onMentionUser: (DiscordUser) -> Unit = {}
 ) {
     val palette = LocalRustCordPalette.current
     val clipboard = LocalClipboardManager.current
@@ -358,6 +359,18 @@ fun UserProfileSheet(
                     }
                     OutlinedButton(
                         onClick = {
+                            onMentionUser(user)
+                            onDismiss()
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.AlternateEmail, contentDescription = null, tint = palette.blurple, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Mention", color = palette.textPrimary)
+                    }
+                    OutlinedButton(
+                        onClick = {
                             clipboard.setText(AnnotatedString(user.id))
                             onDismiss()
                         },
@@ -365,8 +378,8 @@ fun UserProfileSheet(
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Copy ID", color = palette.textPrimary)
+                        Spacer(Modifier.width(6.dp))
+                        Text("ID", color = palette.textPrimary)
                     }
                 }
             }
@@ -380,7 +393,8 @@ fun ChannelMembersSheet(
     channel: DiscordChannel,
     members: List<DiscordUser>,
     onDismiss: () -> Unit,
-    onSelectUser: (DiscordUser) -> Unit
+    onSelectUser: (DiscordUser) -> Unit,
+    onMentionUser: (DiscordUser) -> Unit = {}
 ) {
     val palette = LocalRustCordPalette.current
     ModalBottomSheet(
@@ -447,6 +461,20 @@ fun ChannelMembersSheet(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(user.displayName, color = palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                             Text("@${user.username}", color = palette.textMuted, fontSize = 11.5.sp)
+                        }
+                        IconButton(
+                            onClick = {
+                                onMentionUser(user)
+                                onDismiss()
+                            },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.AlternateEmail,
+                                contentDescription = "Mention ${user.displayName}",
+                                tint = palette.blurple,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
                 }
