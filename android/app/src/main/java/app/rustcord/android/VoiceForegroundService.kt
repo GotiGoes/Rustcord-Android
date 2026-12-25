@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 
@@ -19,6 +20,7 @@ import androidx.core.app.ServiceCompat
  */
 class VoiceForegroundService : Service() {
     companion object {
+        private const val TAG = "VoiceForegroundService"
         private const val CHANNEL_ID = "rustcord_voice_channel"
         private const val NOTIF_ID = 4201
         private const val EXTRA_CHANNEL_NAME = "extra_channel_name"
@@ -30,8 +32,36 @@ class VoiceForegroundService : Service() {
         const val ACTION_TOGGLE_MUTE = "app.rustcord.android.action.VOICE_TOGGLE_MUTE"
         const val ACTION_DISCONNECT = "app.rustcord.android.action.VOICE_DISCONNECT"
 
-        @Volatile var onToggleMuteCallback: (() -> Unit)? = null
-        @Volatile var onDisconnectCallback: (() -> Unit)? = null
+        private val callbackLock = Any()
+        @Volatile private var callbackOwner: Any? = null
+        @Volatile private var onToggleMuteCallback: (() -> Unit)? = null
+        @Volatile private var onDisconnectCallback: (() -> Unit)? = null
+        @Volatile private var onErrorCallback: ((String) -> Unit)? = null
+
+        fun registerCallbacks(
+            owner: Any,
+            onToggleMute: () -> Unit,
+            onDisconnect: () -> Unit,
+            onError: (String) -> Unit
+        ) {
+            synchronized(callbackLock) {
+                callbackOwner = owner
+                onToggleMuteCallback = onToggleMute
+                onDisconnectCallback = onDisconnect
+                onErrorCallback = onError
+            }
+        }
+
+        fun unregisterCallbacks(owner: Any) {
+            synchronized(callbackLock) {
+                if (callbackOwner === owner) {
+                    callbackOwner = null
+                    onToggleMuteCallback = null
+                    onDisconnectCallback = null
+                    onErrorCallback = null
+                }
+            }
+        }
 
         fun startOrUpdate(context: Context, channelName: String, guildName: String?, muted: Boolean) {
             runCatching {
@@ -46,12 +76,17 @@ class VoiceForegroundService : Service() {
                 } else {
                     context.startService(intent)
                 }
+            }.onFailure { err ->
+                Log.e(TAG, "Failed to start/update VoiceForegroundService", err)
+                onErrorCallback?.invoke("Background voice notification could not start: ${err.message ?: "permission required"}")
             }
         }
 
         fun stop(context: Context) {
             runCatching {
                 context.stopService(Intent(context, VoiceForegroundService::class.java))
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to stop VoiceForegroundService", err)
             }
         }
     }
@@ -65,7 +100,12 @@ class VoiceForegroundService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_DISCONNECT -> {
-                onDisconnectCallback?.invoke()
+                val cb = onDisconnectCallback
+                if (cb != null) {
+                    cb.invoke()
+                } else {
+                    runCatching { RustCordBridge.leaveVoice() }
+                }
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -88,6 +128,10 @@ class VoiceForegroundService : Service() {
             } else {
                 startForeground(NOTIF_ID, notification)
             }
+        }.onFailure { err ->
+            Log.e(TAG, "startForeground failed", err)
+            onErrorCallback?.invoke("Background voice service failed to start (grant microphone permission).")
+            stopSelf()
         }
         return START_NOT_STICKY
     }

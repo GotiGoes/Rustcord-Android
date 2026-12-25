@@ -1,6 +1,7 @@
 package app.rustcord.android.ui
 
 import android.Manifest
+import android.os.Build
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import android.provider.OpenableColumns
@@ -166,6 +167,16 @@ fun MainScreen(
         pendingVoiceChannel?.let { ch ->
             viewModel.joinVoiceChannel(ch)
             pendingVoiceChannel = null
+        }
+    }
+
+    val btPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.setVoiceOutputRoute(AudioOutputRoute.BLUETOOTH)
+        } else {
+            viewModel.reportError("Bluetooth permission is required to route voice to a Bluetooth headset.")
         }
     }
 
@@ -1239,7 +1250,16 @@ fun MainScreen(
             onToggleMute = { viewModel.toggleVoiceMute() },
             onToggleDeaf = { viewModel.toggleVoiceDeaf() },
             onDisconnect = { viewModel.leaveVoiceChannel() },
-            onSelectOutputRoute = { viewModel.setVoiceOutputRoute(it) },
+            onSelectOutputRoute = { route ->
+                if (route == AudioOutputRoute.BLUETOOTH &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                } else {
+                    viewModel.setVoiceOutputRoute(route)
+                }
+            },
             onTogglePushToTalk = { viewModel.setVoicePushToTalk(it) },
             onPttPressedChange = { viewModel.setVoicePttPressed(it) },
             onSetUserVolume = { uid, gain -> viewModel.setVoiceUserVolume(uid, gain) },

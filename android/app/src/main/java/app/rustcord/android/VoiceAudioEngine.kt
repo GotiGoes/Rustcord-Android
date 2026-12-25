@@ -12,6 +12,7 @@ import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Process
+import android.util.Log
 import androidx.core.content.ContextCompat
 import io.github.jaredmdobson.concentus.OpusApplication
 import io.github.jaredmdobson.concentus.OpusDecoder
@@ -30,8 +31,12 @@ enum class AudioOutputRoute {
  * Full-duplex 48 kHz Opus voice engine using Android AudioRecord/AudioTrack
  * and Concentus (pure-Java Opus codec), bridged to Rust's AEAD + DAVE RTP engine.
  */
-class VoiceAudioEngine(private val context: Context) {
+class VoiceAudioEngine(
+    private val context: Context,
+    private val onError: ((String) -> Unit)? = null
+) {
     companion object {
+        private const val TAG = "VoiceAudioEngine"
         private const val SAMPLE_RATE = 48_000
         private const val CHANNELS = 2
         private const val FRAME_SAMPLES_PER_CH = 960 // 20 ms at 48 kHz
@@ -70,11 +75,24 @@ class VoiceAudioEngine(private val context: Context) {
         bitrateBps = bitrateKbps.coerceIn(32, 96) * 1000
     }
 
-    fun setOutputRoute(route: AudioOutputRoute) {
-        outputRoute = route
-        if (running.get()) {
-            applyOutputRoute(route)
+    /**
+     * Switches audio output route. Returns true if the requested route was applied
+     * (or queued while disconnected), or false if unavailable (e.g. no Bluetooth device
+     * or missing BLUETOOTH_CONNECT permission on Android 12+).
+     */
+    fun setOutputRoute(route: AudioOutputRoute): Boolean {
+        if (route == AudioOutputRoute.BLUETOOTH && !hasBluetoothConnectPermission()) {
+            return false
         }
+        if (running.get()) {
+            val applied = applyOutputRoute(route)
+            if (applied) {
+                outputRoute = route
+            }
+            return applied
+        }
+        outputRoute = route
+        return true
     }
 
     fun setPushToTalk(enabled: Boolean) {
@@ -114,10 +132,21 @@ class VoiceAudioEngine(private val context: Context) {
         ssrcToUser.clear()
     }
 
+    private fun hasBluetoothConnectPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.BLUETOOTH_CONNECT
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
     @Suppress("DEPRECATION")
-    private fun applyOutputRoute(route: AudioOutputRoute) {
-        val am = audioManager ?: return
-        runCatching {
+    private fun applyOutputRoute(route: AudioOutputRoute): Boolean {
+        val am = audioManager ?: return false
+        if (route == AudioOutputRoute.BLUETOOTH && !hasBluetoothConnectPermission()) {
+            return false
+        }
+        return runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val devices = am.availableCommunicationDevices
                 val target = when (route) {
@@ -138,13 +167,19 @@ class VoiceAudioEngine(private val context: Context) {
                 }
                 if (target != null) {
                     am.setCommunicationDevice(target)
+                } else {
+                    false
                 }
             } else {
                 when (route) {
                     AudioOutputRoute.BLUETOOTH -> {
+                        if (!am.isBluetoothScoAvailableOffCall) {
+                            return@runCatching false
+                        }
                         am.isSpeakerphoneOn = false
                         am.startBluetoothSco()
                         am.isBluetoothScoOn = true
+                        true
                     }
                     AudioOutputRoute.SPEAKER -> {
                         if (am.isBluetoothScoOn) {
@@ -152,6 +187,7 @@ class VoiceAudioEngine(private val context: Context) {
                             am.isBluetoothScoOn = false
                         }
                         am.isSpeakerphoneOn = true
+                        true
                     }
                     AudioOutputRoute.EARPIECE -> {
                         if (am.isBluetoothScoOn) {
@@ -159,9 +195,13 @@ class VoiceAudioEngine(private val context: Context) {
                             am.isBluetoothScoOn = false
                         }
                         am.isSpeakerphoneOn = false
+                        true
                     }
                 }
             }
+        }.getOrElse { err ->
+            Log.w(TAG, "Failed to apply audio route $route", err)
+            false
         }
     }
 
@@ -170,26 +210,35 @@ class VoiceAudioEngine(private val context: Context) {
     fun start(selfMute: Boolean, selfDeaf: Boolean) {
         muted = selfMute
         deafened = selfDeaf
-        if (running.getAndSet(true)) return
+        val alreadyRunning = running.getAndSet(true)
 
-        runCatching {
-            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            audioManager = am
-            if (am != null) {
-                previousAudioMode = am.mode
-                previousSpeakerphoneOn = am.isSpeakerphoneOn
-                am.mode = AudioManager.MODE_IN_COMMUNICATION
-                applyOutputRoute(outputRoute)
+        if (!alreadyRunning) {
+            runCatching {
+                val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                audioManager = am
+                if (am != null) {
+                    previousAudioMode = am.mode
+                    previousSpeakerphoneOn = am.isSpeakerphoneOn
+                    am.mode = AudioManager.MODE_IN_COMMUNICATION
+                    if (!applyOutputRoute(outputRoute) && outputRoute == AudioOutputRoute.BLUETOOTH) {
+                        outputRoute = AudioOutputRoute.SPEAKER
+                        applyOutputRoute(AudioOutputRoute.SPEAKER)
+                    }
+                }
             }
         }
 
-        captureThread = Thread(::runCaptureLoop, "RustCord-VoiceCapture").apply {
-            isDaemon = true
-            start()
+        if (captureThread?.isAlive != true) {
+            captureThread = Thread(::runCaptureLoop, "RustCord-VoiceCapture").apply {
+                isDaemon = true
+                start()
+            }
         }
-        playbackThread = Thread(::runPlaybackLoop, "RustCord-VoicePlayback").apply {
-            isDaemon = true
-            start()
+        if (playbackThread?.isAlive != true) {
+            playbackThread = Thread(::runPlaybackLoop, "RustCord-VoicePlayback").apply {
+                isDaemon = true
+                start()
+            }
         }
     }
 
@@ -198,10 +247,14 @@ class VoiceAudioEngine(private val context: Context) {
     fun stop() {
         if (!running.getAndSet(false)) return
         pttActive = false
-        captureThread?.interrupt()
-        playbackThread?.interrupt()
+        val cap = captureThread
+        val play = playbackThread
         captureThread = null
         playbackThread = null
+        cap?.interrupt()
+        play?.interrupt()
+        runCatching { cap?.join(400L) }
+        runCatching { play?.join(400L) }
         ssrcToUser.clear()
         runCatching {
             val am = audioManager
@@ -221,13 +274,71 @@ class VoiceAudioEngine(private val context: Context) {
         audioManager = null
     }
 
+    private fun createAudioRecord(bufBytes: Int): AudioRecord? {
+        repeat(2) { attempt ->
+            val rec = runCatching {
+                AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                    SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufBytes
+                )
+            }.getOrNull()
+            if (rec != null && rec.state == AudioRecord.STATE_INITIALIZED) {
+                return rec
+            }
+            runCatching { rec?.release() }
+            if (attempt == 0 && running.get()) {
+                runCatching { Thread.sleep(150L) }
+            }
+        }
+        return null
+    }
+
+    private fun createAudioTrack(bufBytes: Int): AudioTrack? {
+        repeat(2) { attempt ->
+            val tr = runCatching {
+                AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(SAMPLE_RATE)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(bufBytes)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+            }.getOrNull()
+            if (tr != null && tr.state == AudioTrack.STATE_INITIALIZED) {
+                return tr
+            }
+            runCatching { tr?.release() }
+            if (attempt == 0 && running.get()) {
+                runCatching { Thread.sleep(150L) }
+            }
+        }
+        return null
+    }
+
     private fun runCaptureLoop() {
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
         val hasMicPermission = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
-        if (!hasMicPermission) return
+        if (!hasMicPermission) {
+            Log.w(TAG, "RECORD_AUDIO permission missing; mic capture skipped")
+            onError?.invoke("Microphone permission is required to transmit voice.")
+            return
+        }
 
         val minBuf = AudioRecord.getMinBufferSize(
             SAMPLE_RATE,
@@ -237,14 +348,10 @@ class VoiceAudioEngine(private val context: Context) {
 
         var recorder: AudioRecord? = null
         try {
-            recorder = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                minBuf * 2
-            )
-            if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+            recorder = createAudioRecord(minBuf * 2)
+            if (recorder == null) {
+                Log.e(TAG, "AudioRecord failed to initialize after retry")
+                onError?.invoke("Could not initialize microphone for voice capture.")
                 return
             }
             var appliedBitrate = bitrateBps
@@ -308,8 +415,11 @@ class VoiceAudioEngine(private val context: Context) {
                     RustCordBridge.sendVoiceOpus(opusOut.copyOf(encodedLen))
                 }
             }
-        } catch (_: Throwable) {
-            // Audio capture stopped or interrupted
+        } catch (t: Throwable) {
+            if (running.get() && t !is InterruptedException) {
+                Log.e(TAG, "Voice capture loop failed", t)
+                onError?.invoke("Voice capture stopped unexpectedly.")
+            }
         } finally {
             runCatching { recorder?.stop() }
             runCatching { recorder?.release() }
@@ -326,25 +436,10 @@ class VoiceAudioEngine(private val context: Context) {
 
         var track: AudioTrack? = null
         try {
-            track = AudioTrack.Builder()
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                )
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(SAMPLE_RATE)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
-                        .build()
-                )
-                .setBufferSizeInBytes(minBuf * 2)
-                .setTransferMode(AudioTrack.MODE_STREAM)
-                .build()
-
-            if (track.state != AudioTrack.STATE_INITIALIZED) {
+            track = createAudioTrack(minBuf * 2)
+            if (track == null) {
+                Log.e(TAG, "AudioTrack failed to initialize after retry")
+                onError?.invoke("Could not initialize audio playback for voice.")
                 return
             }
             track.play()
@@ -424,8 +519,11 @@ class VoiceAudioEngine(private val context: Context) {
                     }
                 }
             }
-        } catch (_: Throwable) {
-            // Audio playback stopped or interrupted
+        } catch (t: Throwable) {
+            if (running.get() && t !is InterruptedException) {
+                Log.e(TAG, "Voice playback loop failed", t)
+                onError?.invoke("Voice playback stopped unexpectedly.")
+            }
         } finally {
             runCatching { track?.stop() }
             runCatching { track?.release() }

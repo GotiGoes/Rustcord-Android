@@ -128,7 +128,7 @@ data class RustCordUiState(
 
 class RustCordViewModel(application: Application) : AndroidViewModel(application) {
     private val storage = TokenStorage(application)
-    private val voiceAudioEngine = VoiceAudioEngine(application)
+    private val voiceAudioEngine = VoiceAudioEngine(application) { err -> reportError(err) }
     private val _state = MutableStateFlow(
         RustCordUiState(
             hasSavedToken = storage.loadToken() != null,
@@ -207,8 +207,12 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
 
     init {
         voiceAudioEngine.setAudioTuning(storage.getVoiceVadThreshold(), storage.getVoiceBitrateKbps())
-        VoiceForegroundService.onToggleMuteCallback = { toggleVoiceMute() }
-        VoiceForegroundService.onDisconnectCallback = { leaveVoiceChannel() }
+        VoiceForegroundService.registerCallbacks(
+            owner = this,
+            onToggleMute = { toggleVoiceMute() },
+            onDisconnect = { leaveVoiceChannel() },
+            onError = { err -> reportError(err) }
+        )
         storage.loadToken()?.let { saved ->
             login(saved)
         }
@@ -613,8 +617,17 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun setVoiceOutputRoute(route: AudioOutputRoute) {
-        _state.update { it.copy(voiceOutputRoute = route) }
-        voiceAudioEngine.setOutputRoute(route)
+        val applied = voiceAudioEngine.setOutputRoute(route)
+        if (applied) {
+            _state.update { it.copy(voiceOutputRoute = route) }
+        } else {
+            val msg = if (route == AudioOutputRoute.BLUETOOTH) {
+                "No Bluetooth audio device connected (or Bluetooth permission denied)."
+            } else {
+                "Could not switch audio output route."
+            }
+            _state.update { it.copy(errorMessage = msg) }
+        }
     }
 
     fun setVoicePushToTalk(enabled: Boolean) {
@@ -1851,8 +1864,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         super.onCleared()
         voiceAudioEngine.stop()
         VoiceForegroundService.stop(getApplication())
-        VoiceForegroundService.onToggleMuteCallback = null
-        VoiceForegroundService.onDisconnectCallback = null
+        VoiceForegroundService.unregisterCallbacks(this)
         pollJob?.cancel()
         channelLoadJob?.cancel()
         olderMessagesJob?.cancel()

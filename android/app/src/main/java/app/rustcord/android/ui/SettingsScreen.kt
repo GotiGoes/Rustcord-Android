@@ -651,7 +651,7 @@ fun SettingsScreen(
                     OutlinedTextField(
                         value = importJsonInput,
                         onValueChange = { importJsonInput = it },
-                        placeholder = { Text("{"app": "RustCord-Android", ...}", color = palette.textMuted) },
+                        placeholder = { Text("{\"app\": \"RustCord-Android\", ...}", color = palette.textMuted) },
                         maxLines = 8,
                         modifier = Modifier.fillMaxWidth()
                     )
