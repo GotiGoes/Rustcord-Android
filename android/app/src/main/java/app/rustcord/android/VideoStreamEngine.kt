@@ -9,6 +9,7 @@ import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
+import android.hardware.camera2.params.StreamConfigurationMap
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.MediaCodec
@@ -18,13 +19,16 @@ import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
 import android.util.Log
+import android.util.Size
 import android.view.Surface
 import androidx.core.content.ContextCompat
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 
 enum class VideoQualityPreset(
     val label: String,
@@ -46,6 +50,7 @@ enum class VideoQualityPreset(
 class VideoStreamEngine(
     private val context: Context,
     private val onStats: ((Long) -> Unit)? = null,
+    private val onStoppedExternally: (() -> Unit)? = null,
     private val onError: ((String) -> Unit)? = null
 ) {
     companion object {
@@ -64,6 +69,7 @@ class VideoStreamEngine(
     private var drainThread: Thread? = null
 
     private var mediaProjection: MediaProjection? = null
+    private var mediaProjectionCallback: MediaProjection.Callback? = null
     private var virtualDisplay: VirtualDisplay? = null
 
     private var cameraDevice: CameraDevice? = null
@@ -75,7 +81,20 @@ class VideoStreamEngine(
     fun mode(): String = currentMode
 
     fun setPreviewSurface(surface: Surface?) {
+        val changed = previewSurface !== surface
         previewSurface = surface
+        if (changed && currentMode == "CAMERA" && running.get()) {
+            val cam = cameraDevice
+            val encSurf = encoderInputSurface
+            val handler = cameraHandler
+            if (cam != null && encSurf != null && handler != null) {
+                handler.post {
+                    if (running.get() && cameraDevice === cam) {
+                        configureCameraSession(cam, encSurf, handler)
+                    }
+                }
+            }
+        }
     }
 
     @Synchronized
@@ -91,7 +110,19 @@ class VideoStreamEngine(
             val projection = mpm.getMediaProjection(resultCode, resultData)
                 ?: error("Screen capture permission was not granted")
 
-            // Use portrait-friendly even dimensions matching phone aspect or preset
+            // Android 14 (API 34+) REQUIRES registering a callback BEFORE createVirtualDisplay()
+            val projCb = object : MediaProjection.Callback() {
+                override fun onStop() {
+                    if (currentMode == "SCREEN") {
+                        stop()
+                        onStoppedExternally?.invoke()
+                    }
+                }
+            }
+            projection.registerCallback(projCb, Handler(Looper.getMainLooper()))
+            mediaProjection = projection
+            mediaProjectionCallback = projCb
+
             val metrics = context.resources.displayMetrics
             val isPortrait = metrics.heightPixels >= metrics.widthPixels
             val encW = if (isPortrait) (quality.height and 0xFFFE) else (quality.width and 0xFFFE)
@@ -102,13 +133,12 @@ class VideoStreamEngine(
                 "RustCord-ScreenShare",
                 encW,
                 encH,
-                metrics.densityDpi,
+                metrics.densityDpi.coerceAtLeast(160),
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                 surface,
                 null,
                 null
             )
-            mediaProjection = projection
             virtualDisplay = vd
             currentMode = "SCREEN"
             true
@@ -118,6 +148,26 @@ class VideoStreamEngine(
             onError?.invoke("Screen share failed: ${err.message ?: "unknown error"}")
             false
         }
+    }
+
+    private fun chooseSupportedCameraSize(
+        map: StreamConfigurationMap?,
+        targetW: Int,
+        targetH: Int
+    ): Size {
+        val candidates = map?.getOutputSizes(MediaCodec::class.java)
+            ?.filter { it.width >= 320 && it.height >= 240 && it.width <= 1920 && it.height <= 1080 }
+            .orEmpty()
+        if (candidates.isEmpty()) {
+            return Size(640, 480)
+        }
+        val targetPixels = targetW.toLong() * targetH.toLong()
+        return candidates.minByOrNull { sz ->
+            val pixDiff = abs(sz.width.toLong() * sz.height.toLong() - targetPixels)
+            // Prefer 16:9 or 4:3 standard landscape sizes
+            val ratioPenalty = if (sz.width >= sz.height) 0L else 500_000L
+            pixDiff + ratioPenalty
+        } ?: Size(640, 480)
     }
 
     @SuppressLint("MissingPermission")
@@ -148,8 +198,13 @@ class VideoStreamEngine(
                 cm.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) == desiredFacing
             } ?: cm.cameraIdList.firstOrNull() ?: error("No camera found on device")
 
-            val encW = (quality.height and 0xFFFE).coerceAtMost(720)
-            val encH = (quality.width and 0xFFFE).coerceAtMost(1280)
+            val chars = cm.getCameraCharacteristics(camId)
+            val streamMap = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            val chosen = chooseSupportedCameraSize(streamMap, quality.width, quality.height)
+            val encW = chosen.width and 0xFFFE
+            val encH = chosen.height and 0xFFFE
+            Log.i(TAG, "Opening camera $camId at supported size ${encW}x${encH}")
+
             val encSurface = startH264Encoder(encW, encH, quality.fps, quality.bitrateBps)
 
             val ht = HandlerThread("RustCord-Camera2").apply { start() }
@@ -165,52 +220,17 @@ class VideoStreamEngine(
                         return
                     }
                     cameraDevice = camera
-                    val targets = buildList {
-                        add(encSurface)
-                        previewSurface?.takeIf { it.isValid }?.let { add(it) }
-                    }
-                    runCatching {
-                        @Suppress("DEPRECATION")
-                        camera.createCaptureSession(
-                            targets,
-                            object : CameraCaptureSession.StateCallback() {
-                                override fun onConfigured(session: CameraCaptureSession) {
-                                    if (!running.get()) {
-                                        session.close()
-                                        return
-                                    }
-                                    captureSession = session
-                                    runCatching {
-                                        val req = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
-                                            targets.forEach { addTarget(it) }
-                                        }
-                                        session.setRepeatingRequest(req.build(), null, handler)
-                                    }.onFailure { e ->
-                                        Log.e(TAG, "Camera repeating request failed", e)
-                                        onError?.invoke("Camera stream error: ${e.message}")
-                                    }
-                                }
-
-                                override fun onConfigureFailed(session: CameraCaptureSession) {
-                                    onError?.invoke("Could not configure camera capture session.")
-                                }
-                            },
-                            handler
-                        )
-                    }.onFailure { e ->
-                        Log.e(TAG, "createCaptureSession failed", e)
-                        onError?.invoke("Camera session failed: ${e.message}")
-                    }
+                    configureCameraSession(camera, encSurface, handler)
                 }
 
                 override fun onDisconnected(camera: CameraDevice) {
                     camera.close()
-                    cameraDevice = null
+                    if (cameraDevice === camera) cameraDevice = null
                 }
 
                 override fun onError(camera: CameraDevice, error: Int) {
                     camera.close()
-                    cameraDevice = null
+                    if (cameraDevice === camera) cameraDevice = null
                     onError?.invoke("Camera hardware error ($error).")
                 }
             }, handler)
@@ -220,6 +240,60 @@ class VideoStreamEngine(
             stop()
             onError?.invoke("Camera failed: ${err.message ?: "unknown error"}")
             false
+        }
+    }
+
+    private fun configureCameraSession(
+        camera: CameraDevice,
+        encSurface: Surface,
+        handler: Handler,
+        includePreview: Boolean = true
+    ) {
+        runCatching { captureSession?.close() }
+        captureSession = null
+
+        val targets = buildList {
+            add(encSurface)
+            if (includePreview) {
+                previewSurface?.takeIf { it.isValid }?.let { add(it) }
+            }
+        }
+        runCatching {
+            @Suppress("DEPRECATION")
+            camera.createCaptureSession(
+                targets,
+                object : CameraCaptureSession.StateCallback() {
+                    override fun onConfigured(session: CameraCaptureSession) {
+                        if (!running.get() || cameraDevice !== camera) {
+                            session.close()
+                            return
+                        }
+                        captureSession = session
+                        runCatching {
+                            val req = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
+                                targets.forEach { addTarget(it) }
+                            }
+                            session.setRepeatingRequest(req.build(), null, handler)
+                        }.onFailure { e ->
+                            Log.e(TAG, "Camera repeating request failed", e)
+                            onError?.invoke("Camera stream error: ${e.message}")
+                        }
+                    }
+
+                    override fun onConfigureFailed(session: CameraCaptureSession) {
+                        if (includePreview && targets.size > 1 && running.get() && cameraDevice === camera) {
+                            Log.w(TAG, "Camera session with preview failed; retrying encoder-only")
+                            configureCameraSession(camera, encSurface, handler, includePreview = false)
+                        } else {
+                            onError?.invoke("Could not configure camera capture session.")
+                        }
+                    }
+                },
+                handler
+            )
+        }.onFailure { e ->
+            Log.e(TAG, "createCaptureSession failed", e)
+            onError?.invoke("Camera session failed: ${e.message}")
         }
     }
 
@@ -315,6 +389,10 @@ class VideoStreamEngine(
 
         runCatching { virtualDisplay?.release() }
         virtualDisplay = null
+        mediaProjectionCallback?.let { cb ->
+            runCatching { mediaProjection?.unregisterCallback(cb) }
+        }
+        mediaProjectionCallback = null
         runCatching { mediaProjection?.stop() }
         mediaProjection = null
 

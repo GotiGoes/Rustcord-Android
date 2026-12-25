@@ -141,6 +141,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
     private val videoStreamEngine = VideoStreamEngine(
         context = application,
         onStats = { frames -> _state.update { it.copy(voiceVideoTxFrames = frames) } },
+        onStoppedExternally = { stopScreenShare() },
         onError = { err -> reportError(err) }
     )
     private val _state = MutableStateFlow(
