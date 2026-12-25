@@ -1826,6 +1826,8 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                 val gid = if (payload.has("guild_id") && !payload.isNull("guild_id")) payload.optString("guild_id") else null
                 val selfMute = payload.optBoolean("self_mute", false) || payload.optBoolean("mute", false)
                 val selfDeaf = payload.optBoolean("self_deaf", false) || payload.optBoolean("deaf", false)
+                val selfVideo = payload.optBoolean("self_video", false)
+                val selfStream = payload.optBoolean("self_stream", false)
                 val memberUser = payload.optJSONObject("member")?.optJSONObject("user")?.let { DiscordParsers.parseUser(it) }
                 rememberUser(memberUser)
                 val knownUser = memberUser
@@ -1845,7 +1847,9 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                             displayName = knownUser?.displayName ?: "User ${uid.takeLast(4)}",
                             avatarUrl = knownUser?.avatarUrl,
                             selfMute = selfMute,
-                            selfDeaf = selfDeaf
+                            selfDeaf = selfDeaf,
+                            selfVideo = selfVideo,
+                            selfStream = selfStream
                         )
                         val existing = nextMap[cid].orEmpty()
                         nextMap[cid] = existing + participant

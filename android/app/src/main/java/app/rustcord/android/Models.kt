@@ -69,7 +69,12 @@ data class DiscordAttachment(
     val filename: String,
     val size: Long,
     val url: String,
-    val contentType: String?
+    val contentType: String?,
+    val proxyUrl: String? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val durationSecs: Double? = null,
+    val waveform: String? = null
 ) {
     val isImage: Boolean
         get() = contentType?.startsWith("image/") == true ||
@@ -81,8 +86,12 @@ data class DiscordAttachment(
     val isVideo: Boolean
         get() = contentType?.startsWith("video/") == true ||
             filename.lowercase().let {
-                it.endsWith(".mp4") || it.endsWith(".webm") || it.endsWith(".mov") || it.endsWith(".mkv")
+                it.endsWith(".mp4") || it.endsWith(".webm") || it.endsWith(".mov") ||
+                    it.endsWith(".mkv") || it.endsWith(".m3u8") || it.endsWith(".mpd")
             }
+
+    val isVoiceMessage: Boolean
+        get() = !waveform.isNullOrBlank() || (isAudio && durationSecs != null && durationSecs > 0.0)
 
     val isAudio: Boolean
         get() = contentType?.startsWith("audio/") == true ||
@@ -112,7 +121,10 @@ data class DiscordEmbed(
     val color: Int?,
     val imageUrl: String?,
     val footerText: String?,
-    val fields: List<DiscordEmbedField> = emptyList()
+    val fields: List<DiscordEmbedField> = emptyList(),
+    val videoUrl: String? = null,
+    val authorName: String? = null,
+    val providerName: String? = null
 )
 
 data class DiscordReaction(
@@ -196,7 +208,9 @@ data class VoiceParticipant(
     val avatarUrl: String?,
     val selfMute: Boolean = false,
     val selfDeaf: Boolean = false,
-    val speaking: Boolean = false
+    val speaking: Boolean = false,
+    val selfVideo: Boolean = false,
+    val selfStream: Boolean = false
 )
 
 object DiscordParsers {
@@ -252,7 +266,12 @@ object DiscordParsers {
                 filename = a.optString("filename", "file"),
                 size = a.optLong("size", 0L),
                 url = a.optString("url"),
-                contentType = a.optStr("content_type")
+                contentType = a.optStr("content_type"),
+                proxyUrl = a.optStr("proxy_url"),
+                width = if (a.has("width") && !a.isNull("width")) a.optInt("width") else null,
+                height = if (a.has("height") && !a.isNull("height")) a.optInt("height") else null,
+                durationSecs = if (a.has("duration_secs") && !a.isNull("duration_secs")) a.optDouble("duration_secs") else null,
+                waveform = a.optStr("waveform")
             )
         }
     }
@@ -282,7 +301,11 @@ object DiscordParsers {
                 imageUrl = e.optJSONObject("image")?.optStr("url")
                     ?: e.optJSONObject("thumbnail")?.optStr("url"),
                 footerText = e.optJSONObject("footer")?.optStr("text"),
-                fields = fields
+                fields = fields,
+                videoUrl = e.optJSONObject("video")?.optStr("url")
+                    ?: e.optJSONObject("video")?.optStr("proxy_url"),
+                authorName = e.optJSONObject("author")?.optStr("name"),
+                providerName = e.optJSONObject("provider")?.optStr("name")
             )
         }
     }

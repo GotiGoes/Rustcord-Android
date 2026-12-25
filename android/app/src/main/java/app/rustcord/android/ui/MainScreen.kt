@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
+import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import android.provider.OpenableColumns
@@ -205,6 +206,7 @@ fun MainScreen(
     var voiceRecElapsedMs by remember { mutableLongStateOf(0L) }
     var voiceRecLevels by remember { mutableStateOf(List(12) { 0.15f }) }
     var showTopBarMenu by remember { mutableStateOf(false) }
+    var showMediaGallery by remember { mutableStateOf(false) }
 
     DisposableEffect(voiceRecorder) {
         onDispose { voiceRecorder.cancel() }
@@ -430,6 +432,14 @@ fun MainScreen(
                                     }
                                 }
                                 if (state.selectedChannel != null) {
+                                    DropdownMenuItem(
+                                        leadingIcon = { Icon(Icons.Rounded.PermMedia, contentDescription = null) },
+                                        text = { Text("Media & Videos", color = LocalRustCordPalette.current.textPrimary) },
+                                        onClick = {
+                                            showTopBarMenu = false
+                                            showMediaGallery = true
+                                        }
+                                    )
                                     DropdownMenuItem(
                                         leadingIcon = { Icon(Icons.Rounded.PushPin, contentDescription = null) },
                                         text = { Text("Pinned Messages", color = LocalRustCordPalette.current.textPrimary) },
@@ -1530,25 +1540,23 @@ fun MainScreen(
         }
     }
 
-    // Image Lightbox
+    // Zoomable Image Lightbox with Save & Share
     lightboxImageUrl?.let { url ->
-        Dialog(onDismissRequest = { lightboxImageUrl = null }) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = LocalRustCordPalette.current.railBg,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                AsyncImage(
-                    model = url,
-                    contentDescription = "Full image",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 520.dp)
-                        .clickable { lightboxImageUrl = null }
-                )
-            }
-        }
+        ZoomableImageLightbox(
+            url = url,
+            onDismiss = { lightboxImageUrl = null }
+        )
+    }
+
+    // Channel Media & Videos Gallery Sheet
+    if (showMediaGallery && state.selectedChannel != null) {
+        ChannelMediaGallerySheet(
+            channelName = state.selectedChannel.displayName,
+            messages = state.messages,
+            onDismiss = { showMediaGallery = false },
+            onOpenImage = { lightboxImageUrl = it },
+            onOpenVideo = { url, name -> activeVideo = url to name }
+        )
     }
 
     if (state.showVoiceSheet && state.activeVoiceChannel != null) {
@@ -2659,50 +2667,23 @@ private fun MessageRow(
                             )
                         }
                         att.isVideo -> {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = LocalRustCordPalette.current.sidebarBg,
-                                modifier = Modifier
-                                    .fillMaxWidth(0.88f)
-                                    .clickable { onVideoClick(att.url, att.filename) }
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(12.dp)
-                                ) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = LocalRustCordPalette.current.blurple,
-                                        modifier = Modifier.size(40.dp)
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(Icons.Rounded.PlayArrow, contentDescription = "Play video", tint = Color.White)
-                                        }
-                                    }
-                                    Spacer(Modifier.width(12.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = att.filename,
-                                            color = LocalRustCordPalette.current.textPrimary,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "Video • ${att.formattedSize} • Tap to play",
-                                            color = LocalRustCordPalette.current.textMuted,
-                                            fontSize = 11.sp
-                                        )
-                                    }
-                                }
-                            }
+                            InlineVideoPreviewCard(
+                                url = att.url,
+                                filename = att.filename,
+                                sizeLabel = att.formattedSize,
+                                thumbnailUrl = att.proxyUrl,
+                                width = att.width,
+                                height = att.height,
+                                onOpenFullscreen = { onVideoClick(att.url, att.filename) }
+                            )
                         }
                         att.isAudio && showMediaPreviews -> {
                             InlineAudioPlayer(
                                 url = att.url,
                                 filename = att.filename,
-                                sizeLabel = att.formattedSize
+                                sizeLabel = att.formattedSize,
+                                waveformB64 = att.waveform,
+                                durationSecsHint = att.durationSecs
                             )
                         }
                         else -> {
@@ -2741,11 +2722,26 @@ private fun MessageRow(
                     }
                 }
 
+                if (showMediaPreviews) {
+                    val streamUrls = remember(message.id, message.content) { extractStreamUrls(message.content) }
+                    streamUrls.forEach { streamUrl ->
+                        Spacer(Modifier.height(6.dp))
+                        val label = streamUrl.substringAfterLast('/').substringBefore('?').ifBlank { "Video Stream" }
+                        InlineVideoPreviewCard(
+                            url = streamUrl,
+                            filename = label,
+                            sizeLabel = "Adaptive Stream",
+                            onOpenFullscreen = { onVideoClick(streamUrl, label) }
+                        )
+                    }
+                }
+
                 if (showEmbeds) message.embeds.forEach { emb ->
+                    val embedCtx = LocalContext.current
                     Spacer(Modifier.height(6.dp))
                     val accent = emb.color?.let { Color(0xFF000000.toInt() or it) } ?: RustCordColors.Blurple
                     Surface(
-                        shape = RoundedCornerShape(6.dp),
+                        shape = RoundedCornerShape(8.dp),
                         color = LocalRustCordPalette.current.sidebarBg,
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -2757,8 +2753,35 @@ private fun MessageRow(
                                     .background(accent)
                             )
                             Column(modifier = Modifier.padding(10.dp)) {
-                                emb.title?.let {
-                                    Text(it, color = LocalRustCordPalette.current.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                val headerLine = listOfNotNull(emb.providerName, emb.authorName)
+                                    .filter { it.isNotBlank() }
+                                    .distinct()
+                                    .joinToString(" • ")
+                                if (headerLine.isNotBlank()) {
+                                    Text(
+                                        text = headerLine,
+                                        color = LocalRustCordPalette.current.textMuted,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                }
+                                emb.title?.let { titleText ->
+                                    Text(
+                                        text = titleText,
+                                        color = if (!emb.url.isNullOrBlank()) Color(0xFF6EA8FE) else LocalRustCordPalette.current.textPrimary,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp,
+                                        modifier = if (!emb.url.isNullOrBlank()) {
+                                            Modifier.clickable {
+                                                runCatching {
+                                                    embedCtx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(emb.url)))
+                                                }
+                                            }
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
                                 }
                                 emb.description?.let {
                                     Text(it, color = LocalRustCordPalette.current.textSecondary, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
@@ -2782,18 +2805,31 @@ private fun MessageRow(
                                         )
                                     }
                                 }
-                                emb.imageUrl?.let { imgUrl ->
+                                if (!emb.videoUrl.isNullOrBlank() && showMediaPreviews) {
                                     Spacer(Modifier.height(6.dp))
-                                    AsyncImage(
-                                        model = imgUrl,
-                                        contentDescription = "Embed image",
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(max = 180.dp)
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .clickable { onImageClick(imgUrl) }
+                                    InlineVideoPreviewCard(
+                                        url = emb.videoUrl,
+                                        filename = emb.title ?: emb.providerName ?: "Embedded Video",
+                                        sizeLabel = emb.providerName ?: "Stream",
+                                        thumbnailUrl = emb.imageUrl,
+                                        onOpenFullscreen = {
+                                            onVideoClick(emb.videoUrl, emb.title ?: "Embedded Video")
+                                        }
                                     )
+                                } else {
+                                    emb.imageUrl?.let { imgUrl ->
+                                        Spacer(Modifier.height(6.dp))
+                                        AsyncImage(
+                                            model = imgUrl,
+                                            contentDescription = "Embed image",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(max = 180.dp)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .clickable { onImageClick(imgUrl) }
+                                        )
+                                    }
                                 }
                                 emb.footerText?.let {
                                     Text(it, color = LocalRustCordPalette.current.textMuted, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))

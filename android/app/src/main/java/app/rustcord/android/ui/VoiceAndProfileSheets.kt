@@ -369,6 +369,44 @@ fun VoiceRoomSheet(
             HorizontalDivider(color = palette.divider)
             Spacer(Modifier.height(10.dp))
 
+            val liveStreamers = participants.filter { it.selfStream }
+            if (liveStreamers.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = palette.dnd.copy(alpha = 0.16f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = palette.dnd
+                        ) {
+                            Text(
+                                text = "LIVE",
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "${liveStreamers.joinToString(", ") { it.displayName }} streaming in channel",
+                            color = palette.textPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
             if (participants.isEmpty()) {
                 Text(
                     "Connected to voice channel. Participants will appear here as voice states sync.",
@@ -446,6 +484,30 @@ fun VoiceRoomSheet(
                                             fontSize = 11.sp
                                         )
                                     }
+                                }
+                                if (p.selfStream) {
+                                    Surface(
+                                        shape = RoundedCornerShape(4.dp),
+                                        color = palette.dnd
+                                    ) {
+                                        Text(
+                                            text = "LIVE",
+                                            color = Color.White,
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    Spacer(Modifier.width(6.dp))
+                                }
+                                if (p.selfVideo) {
+                                    Icon(
+                                        Icons.Rounded.Videocam,
+                                        contentDescription = "Camera on",
+                                        tint = palette.online,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
                                 }
                                 if (isLocalMuted) {
                                     Icon(
