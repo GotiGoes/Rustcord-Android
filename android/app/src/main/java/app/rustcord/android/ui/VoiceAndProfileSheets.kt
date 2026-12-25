@@ -656,62 +656,64 @@ fun UserProfileSheet(
                 .verticalScroll(rememberScrollState())
                 .padding(bottom = 28.dp)
         ) {
-            // Banner (real Discord banner image or accent color)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(104.dp)
-                    .background(bannerColor)
-            ) {
-                val bUrl = profile?.bannerUrl
-                if (bUrl != null) {
-                    AsyncImage(
-                        model = bUrl,
-                        contentDescription = "Profile banner",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
+            // Banner + overlapping avatar (Discord mobile style)
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(110.dp)
+                        .background(bannerColor)
+                ) {
+                    val bUrl = profile?.bannerUrl
+                    if (bUrl != null) {
+                        AsyncImage(
+                            model = bUrl,
+                            contentDescription = "Profile banner",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    if (isLoadingProfile) {
+                        LinearProgressIndicator(
+                            color = Color.White,
+                            trackColor = Color.Transparent,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(2.dp)
+                                .align(Alignment.BottomCenter)
+                        )
+                    }
                 }
-                if (isLoadingProfile) {
-                    LinearProgressIndicator(
-                        color = Color.White,
-                        trackColor = Color.Transparent,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(2.dp)
-                            .align(Alignment.BottomCenter)
-                    )
+                Surface(
+                    shape = CircleShape,
+                    color = palette.blurple,
+                    modifier = Modifier
+                        .padding(start = 20.dp, top = 74.dp)
+                        .size(72.dp)
+                        .border(4.dp, palette.sidebarBg, CircleShape)
+                ) {
+                    if (user.avatarUrl != null) {
+                        AsyncImage(
+                            model = user.avatarUrl,
+                            contentDescription = user.displayName,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                user.displayName.firstOrNull()?.uppercase() ?: "?",
+                                color = Color.White,
+                                fontSize = 26.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                 }
             }
 
-            Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Surface(
-                        shape = CircleShape,
-                        color = palette.blurple,
-                        modifier = Modifier
-                            .size(64.dp)
-                            .border(3.dp, palette.sidebarBg, CircleShape)
-                    ) {
-                        if (user.avatarUrl != null) {
-                            AsyncImage(
-                                model = user.avatarUrl,
-                                contentDescription = user.displayName,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    user.displayName.firstOrNull()?.uppercase() ?: "?",
-                                    color = Color.White,
-                                    fontSize = 24.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
-                    Spacer(Modifier.width(14.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
@@ -873,41 +875,64 @@ fun UserProfileSheet(
                 Spacer(Modifier.height(16.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     if (!isSelf) {
-                        Button(
-                            onClick = { onMessageUser(user) },
-                            colors = ButtonDefaults.buttonColors(containerColor = palette.blurple),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.weight(1f)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = palette.blurple,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onMessageUser(user) }
                         ) {
-                            Icon(Icons.Rounded.ChatBubble, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Message")
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp)
+                            ) {
+                                Icon(Icons.Rounded.ChatBubble, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                                Spacer(Modifier.height(4.dp))
+                                Text("Message", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                            }
                         }
                     }
-                    OutlinedButton(
-                        onClick = {
-                            onMentionUser(user)
-                            onDismiss()
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.weight(1f)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = palette.chatBg,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                onMentionUser(user)
+                                onDismiss()
+                            }
                     ) {
-                        Icon(Icons.Rounded.AlternateEmail, contentDescription = null, tint = palette.blurple, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Mention", color = palette.textPrimary)
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp)
+                        ) {
+                            Icon(Icons.Rounded.AlternateEmail, contentDescription = null, tint = palette.blurple, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.height(4.dp))
+                            Text("Mention", color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                        }
                     }
                     if (!streamerMode) {
-                        OutlinedButton(
-                            onClick = {
-                                clipboard.setText(AnnotatedString(user.id))
-                                onDismiss()
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.weight(1f)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = palette.chatBg,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    clipboard.setText(AnnotatedString(user.id))
+                                    onDismiss()
+                                }
                         ) {
-                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("ID", color = palette.textPrimary)
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp)
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(20.dp))
+                                Spacer(Modifier.height(4.dp))
+                                Text("Copy ID", color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                            }
                         }
                     }
                 }

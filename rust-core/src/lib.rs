@@ -765,3 +765,64 @@ pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeGetGuildRo
     };
     to_jstring(&env, &res)
 }
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeSendVoiceMessage(
+    mut env: JNIEnv,
+    _class: JClass,
+    channel_id: JString,
+    ogg_bytes: jbyteArray,
+    duration_secs: jni::sys::jfloat,
+    waveform_b64: JString,
+    reply_to_id: JString,
+) -> jstring {
+    let cid = get_string(&mut env, channel_id);
+    let wf = get_string(&mut env, waveform_b64);
+    let rid = get_string(&mut env, reply_to_id);
+    let bytes_res = if ogg_bytes.is_null() {
+        Err(anyhow::anyhow!("Voice recording buffer is null"))
+    } else {
+        let jb = unsafe { JByteArray::from_raw(ogg_bytes) };
+        let res = env
+            .convert_byte_array(&jb)
+            .map_err(|e| anyhow::anyhow!("Failed to read voice bytes: {}", e));
+        std::mem::forget(jb);
+        res
+    };
+    let res = match bytes_res {
+        Err(e) => err_json(e),
+        Ok(bytes) => {
+            if bytes.is_empty() {
+                err_json(anyhow::anyhow!("Voice recording is empty"))
+            } else {
+                let rid_opt = if rid.is_empty() { None } else { Some(rid.as_str()) };
+                match current_http() {
+                    Ok(h) => runtime()
+                        .block_on(h.send_voice_message(&cid, bytes, duration_secs, &wf, rid_opt))
+                        .and_then(|m| Ok(serde_json::to_value(m)?))
+                        .map(ok_json)
+                        .unwrap_or_else(err_json),
+                    Err(e) => err_json(e),
+                }
+            }
+        }
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeGetGuildCommands(
+    mut env: JNIEnv,
+    _class: JClass,
+    guild_id: JString,
+) -> jstring {
+    let gid = get_string(&mut env, guild_id);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.get_guild_commands(&gid))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}

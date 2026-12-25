@@ -54,6 +54,14 @@ object RustCordBridge {
     @JvmStatic private external fun nativeForwardMessage(targetChannelId: String, sourceChannelId: String, sourceMessageId: String): String
     @JvmStatic private external fun nativeGetUserProfile(userId: String, guildId: String): String
     @JvmStatic private external fun nativeGetGuildRoles(guildId: String): String
+    @JvmStatic private external fun nativeSendVoiceMessage(
+        channelId: String,
+        oggBytes: ByteArray,
+        durationSecs: Float,
+        waveformB64: String,
+        replyToId: String
+    ): String
+    @JvmStatic private external fun nativeGetGuildCommands(guildId: String): String
 
     private fun unwrapObject(raw: String): Result<JSONObject> = runCatching {
         val obj = JSONObject(raw)
@@ -250,6 +258,31 @@ object RustCordBridge {
         withContext(Dispatchers.IO) {
             unwrapArray(nativeGetGuildRoles(guildId)).map {
                 DiscordParsers.parseRoles(it)
+            }
+        }
+
+    suspend fun sendVoiceMessage(
+        channelId: String,
+        oggBytes: ByteArray,
+        durationSecs: Float,
+        waveformB64: String,
+        replyToId: String? = null
+    ): Result<DiscordMessage> = withContext(Dispatchers.IO) {
+        unwrapObject(
+            nativeSendVoiceMessage(
+                channelId,
+                oggBytes,
+                durationSecs,
+                waveformB64,
+                replyToId.orEmpty()
+            )
+        ).map { DiscordParsers.parseMessage(it) }
+    }
+
+    suspend fun getGuildCommands(guildId: String): Result<List<SlashCommandItem>> =
+        withContext(Dispatchers.IO) {
+            unwrapObject(nativeGetGuildCommands(guildId)).map {
+                DiscordParsers.parseGuildCommands(it)
             }
         }
 }

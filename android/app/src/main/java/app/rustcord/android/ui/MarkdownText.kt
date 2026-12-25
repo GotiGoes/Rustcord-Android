@@ -329,7 +329,7 @@ private fun AnnotatedString.Builder.appendInlineTokens(
                 val name = userLookup[uid] ?: "user"
                 pushStyle(
                     SpanStyle(
-                        background = accentColor.copy(alpha = 0.32f),
+                        background = accentColor.copy(alpha = 0.22f),
                         color = Color(0xFFC9CDFB),
                         fontWeight = FontWeight.Medium
                     )
@@ -342,7 +342,7 @@ private fun AnnotatedString.Builder.appendInlineTokens(
                 val name = channelLookup[cid] ?: "channel"
                 pushStyle(
                     SpanStyle(
-                        background = accentColor.copy(alpha = 0.32f),
+                        background = accentColor.copy(alpha = 0.22f),
                         color = Color(0xFFC9CDFB),
                         fontWeight = FontWeight.Medium
                     )

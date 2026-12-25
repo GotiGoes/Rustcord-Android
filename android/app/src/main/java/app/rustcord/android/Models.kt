@@ -505,6 +505,34 @@ object DiscordParsers {
             premiumSince = premiumSince
         )
     }
+
+    fun parseGuildCommands(o: JSONObject): List<SlashCommandItem> {
+        val arr = o.optJSONArray("application_commands") ?: return emptyList()
+        val apps = HashMap<String, String>()
+        o.optJSONArray("applications")?.let { appArr ->
+            for (i in 0 until appArr.length()) {
+                val a = appArr.optJSONObject(i) ?: continue
+                val id = a.optString("id")
+                val name = a.optString("name")
+                if (id.isNotBlank() && name.isNotBlank()) apps[id] = name
+            }
+        }
+        return (0 until arr.length()).mapNotNull { i ->
+            val c = arr.optJSONObject(i) ?: return@mapNotNull null
+            if (c.optInt("type", 1) != 1) return@mapNotNull null // CHAT_INPUT only
+            val id = c.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val name = c.optString("name").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val desc = c.optString("description", "")
+            val appName = apps[c.optString("application_id")]
+            SlashCommandItem(
+                id = id,
+                name = name,
+                description = if (!appName.isNullOrBlank()) "$appName • $desc" else desc,
+                usage = "/$name ",
+                isBuiltIn = false
+            )
+        }.take(60)
+    }
 }
 
 data class BookmarkedMessage(
@@ -583,3 +611,11 @@ data class DiscordUserProfile(
             "https://cdn.discordapp.com/banners/${user.id}/$it.$ext?size=600"
         }
 }
+
+data class SlashCommandItem(
+    val id: String,
+    val name: String,
+    val description: String,
+    val usage: String,
+    val isBuiltIn: Boolean = false
+)

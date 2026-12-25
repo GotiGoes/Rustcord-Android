@@ -109,7 +109,27 @@ pub fn spawn_voice_session(
     }
     audio_hub.clear_inbound();
 
+    struct VoiceCleanupGuard {
+        audio_hub: Arc<VoiceAudioHub>,
+        my_gen: u64,
+    }
+
+    impl Drop for VoiceCleanupGuard {
+        fn drop(&mut self) {
+            if self.audio_hub.active_gen.load(Ordering::SeqCst) == self.my_gen {
+                if let Ok(mut guard) = self.audio_hub.outbound_tx.lock() {
+                    *guard = None;
+                }
+                self.audio_hub.clear_inbound();
+            }
+        }
+    }
+
     tokio::spawn(async move {
+        let _cleanup_guard = VoiceCleanupGuard {
+            audio_hub: Arc::clone(&audio_hub),
+            my_gen,
+        };
         push_event(
             &event_queue,
             "VOICE_STATUS",

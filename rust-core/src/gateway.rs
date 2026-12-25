@@ -637,16 +637,24 @@ pub(crate) fn push_event(queue: &Arc<Mutex<Vec<UiGatewayEvent>>>, kind: &str, pa
             q.retain(|ev| !is_ephemeral_event(&ev.kind));
         }
         if q.len() >= MAX_QUEUED_EVENTS {
-            // If still full, evict only the oldest non-critical event and mark a resync notice
+            // If still full, evict the oldest non-critical event (or oldest overall as a strict cap)
             if let Some(pos) = q.iter().position(|ev| !is_critical_event(&ev.kind)) {
                 q.remove(pos);
-                if !q.iter().any(|ev| ev.kind == "EVENTS_DROPPED") {
-                    q.push(UiGatewayEvent {
-                        kind: "EVENTS_DROPPED".to_string(),
-                        payload: json!({ "resync": true }),
-                    });
-                }
+            } else if !q.is_empty() {
+                q.remove(0);
             }
+            if !q.iter().any(|ev| ev.kind == "EVENTS_DROPPED") {
+                if q.len() >= MAX_QUEUED_EVENTS && !q.is_empty() {
+                    q.remove(0);
+                }
+                q.push(UiGatewayEvent {
+                    kind: "EVENTS_DROPPED".to_string(),
+                    payload: json!({ "resync": true }),
+                });
+            }
+        }
+        while q.len() >= MAX_QUEUED_EVENTS && !q.is_empty() {
+            q.remove(0);
         }
         q.push(UiGatewayEvent {
             kind: kind.to_string(),
@@ -678,8 +686,13 @@ fn maybe_start_voice(
         tok.clone(),
         ep.clone(),
     );
-    if pending.voice_tx.is_some() && pending.active_key.as_ref() == Some(&new_key) {
-        return;
+    if let Some(ref tx) = pending.voice_tx {
+        if !tx.is_closed() && pending.active_key.as_ref() == Some(&new_key) {
+            return;
+        }
+        if tx.is_closed() {
+            pending.active_key = None;
+        }
     }
     if let Some(old) = pending.voice_tx.take() {
         let _ = old.send(VoiceCmd::Shutdown);

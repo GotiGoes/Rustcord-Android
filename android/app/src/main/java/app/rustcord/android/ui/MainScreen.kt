@@ -163,12 +163,30 @@ fun MainScreen(
     }
 
     var pendingVoiceChannel by remember { mutableStateOf<DiscordChannel?>(null) }
-    val micPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
+    val voicePermissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { _ ->
         pendingVoiceChannel?.let { ch ->
             viewModel.joinVoiceChannel(ch)
             pendingVoiceChannel = null
+        }
+    }
+    val requestVoicePermissionsAndJoin: (DiscordChannel) -> Unit = { ch ->
+        val needed = buildList {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                add(Manifest.permission.RECORD_AUDIO)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        if (needed.isEmpty()) {
+            viewModel.joinVoiceChannel(ch)
+        } else {
+            pendingVoiceChannel = ch
+            voicePermissionsLauncher.launch(needed.toTypedArray())
         }
     }
 
@@ -179,6 +197,37 @@ fun MainScreen(
             viewModel.setVoiceOutputRoute(AudioOutputRoute.BLUETOOTH)
         } else {
             viewModel.reportError("Bluetooth permission is required to route voice to a Bluetooth headset.")
+        }
+    }
+
+    val voiceRecorder = remember(context) { OggOpusRecorder(context) }
+    var isRecordingVoiceMsg by remember { mutableStateOf(false) }
+    var voiceRecElapsedMs by remember { mutableLongStateOf(0L) }
+    var voiceRecLevels by remember { mutableStateOf(List(12) { 0.15f }) }
+    var showTopBarMenu by remember { mutableStateOf(false) }
+
+    DisposableEffect(voiceRecorder) {
+        onDispose { voiceRecorder.cancel() }
+    }
+
+    LaunchedEffect(isRecordingVoiceMsg) {
+        while (isRecordingVoiceMsg) {
+            voiceRecElapsedMs = voiceRecorder.elapsedMs()
+            val lvl = voiceRecorder.currentLevel.coerceIn(0.12f, 1.0f)
+            voiceRecLevels = (voiceRecLevels.drop(1) + lvl)
+            kotlinx.coroutines.delay(80L)
+        }
+    }
+
+    val voiceMsgPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            voiceRecorder.start()
+                .onSuccess { isRecordingVoiceMsg = true }
+                .onFailure { viewModel.reportError(it.message ?: "Could not start voice recording") }
+        } else {
+            viewModel.reportError("Microphone permission is required to record voice messages.")
         }
     }
 
@@ -197,8 +246,7 @@ fun MainScreen(
                     onSelectChannel = { ch ->
                         when {
                             ch.isVoice -> {
-                                pendingVoiceChannel = ch
-                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                requestVoicePermissionsAndJoin(ch)
                             }
                             ch.isForum -> {
                                 viewModel.openThreadsSheet(ch)
@@ -236,8 +284,7 @@ fun MainScreen(
                                         name = fav.name,
                                         type = 2
                                     )
-                                pendingVoiceChannel = voiceCh
-                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                requestVoicePermissionsAndJoin(voiceCh)
                             }
                             fav.isForum -> {
                                 val forumCh = state.guildChannels[fav.guildId]
@@ -313,42 +360,93 @@ fun MainScreen(
                         }
                     },
                     actions = {
-                        IconButton(onClick = { viewModel.openQuickSwitcher() }) {
-                            Icon(Icons.Rounded.ManageSearch, contentDescription = "Quick Switcher")
-                        }
-                        IconButton(onClick = { viewModel.openInboxSheet() }) {
-                            Box {
-                                Icon(Icons.Rounded.Inbox, contentDescription = "Inbox")
-                                if (state.mentionsInbox.isNotEmpty() || state.unreadChannelIds.isNotEmpty()) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .align(Alignment.TopEnd)
-                                            .clip(CircleShape)
-                                            .background(if (state.mentionsInbox.isNotEmpty()) RustCordColors.Dnd else LocalRustCordPalette.current.blurple)
-                                    )
-                                }
-                            }
-                        }
                         if (state.selectedGuildId != null) {
-                            state.selectedChannel?.takeIf { !it.isThread }?.let { ch ->
-                                IconButton(onClick = { viewModel.openThreadsSheet(ch) }) {
-                                    Icon(Icons.Rounded.DynamicFeed, contentDescription = "Threads")
-                                }
-                            }
                             IconButton(onClick = { viewModel.openSearchSheet() }) {
-                                Icon(Icons.Rounded.Search, contentDescription = "Search server")
+                                Icon(Icons.Rounded.Search, contentDescription = "Search")
+                            }
+                        } else {
+                            IconButton(onClick = { viewModel.openQuickSwitcher() }) {
+                                Icon(Icons.Rounded.Search, contentDescription = "Quick Switcher")
                             }
                         }
                         if (state.selectedChannel != null) {
                             IconButton(onClick = { viewModel.openMembersSheet() }) {
                                 Icon(Icons.Rounded.Group, contentDescription = "Members")
                             }
-                            IconButton(onClick = { viewModel.openPinnedMessages() }) {
-                                Icon(Icons.Rounded.PushPin, contentDescription = "Pinned messages")
+                        }
+                        Box {
+                            val hasUnread = state.mentionsInbox.isNotEmpty() || state.unreadChannelIds.isNotEmpty()
+                            IconButton(onClick = { showTopBarMenu = true }) {
+                                Box {
+                                    Icon(Icons.Rounded.MoreVert, contentDescription = "More options")
+                                    if (hasUnread) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(8.dp)
+                                                .align(Alignment.TopEnd)
+                                                .clip(CircleShape)
+                                                .background(if (state.mentionsInbox.isNotEmpty()) RustCordColors.Dnd else LocalRustCordPalette.current.blurple)
+                                        )
+                                    }
+                                }
                             }
-                            IconButton(onClick = { viewModel.refreshChannel() }) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = "Refresh")
+                            DropdownMenu(
+                                expanded = showTopBarMenu,
+                                onDismissRequest = { showTopBarMenu = false },
+                                modifier = Modifier.background(LocalRustCordPalette.current.sidebarBg)
+                            ) {
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Rounded.ManageSearch, contentDescription = null) },
+                                    text = { Text("Quick Switcher", color = LocalRustCordPalette.current.textPrimary) },
+                                    onClick = {
+                                        showTopBarMenu = false
+                                        viewModel.openQuickSwitcher()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Rounded.Inbox, contentDescription = null) },
+                                    text = {
+                                        val count = state.mentionsInbox.size + state.unreadChannelIds.size
+                                        Text(
+                                            if (count > 0) "Inbox ($count)" else "Inbox",
+                                            color = LocalRustCordPalette.current.textPrimary
+                                        )
+                                    },
+                                    onClick = {
+                                        showTopBarMenu = false
+                                        viewModel.openInboxSheet()
+                                    }
+                                )
+                                if (state.selectedGuildId != null) {
+                                    state.selectedChannel?.takeIf { !it.isThread }?.let { ch ->
+                                        DropdownMenuItem(
+                                            leadingIcon = { Icon(Icons.Rounded.DynamicFeed, contentDescription = null) },
+                                            text = { Text("Threads", color = LocalRustCordPalette.current.textPrimary) },
+                                            onClick = {
+                                                showTopBarMenu = false
+                                                viewModel.openThreadsSheet(ch)
+                                            }
+                                        )
+                                    }
+                                }
+                                if (state.selectedChannel != null) {
+                                    DropdownMenuItem(
+                                        leadingIcon = { Icon(Icons.Rounded.PushPin, contentDescription = null) },
+                                        text = { Text("Pinned Messages", color = LocalRustCordPalette.current.textPrimary) },
+                                        onClick = {
+                                            showTopBarMenu = false
+                                            viewModel.openPinnedMessages()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null) },
+                                        text = { Text("Refresh Channel", color = LocalRustCordPalette.current.textPrimary) },
+                                        onClick = {
+                                            showTopBarMenu = false
+                                            viewModel.refreshChannel()
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
@@ -361,6 +459,7 @@ fun MainScreen(
                     .padding(innerPadding)
                     .imePadding()
             ) {
+                HorizontalDivider(color = LocalRustCordPalette.current.divider.copy(alpha = 0.6f))
                 if (!state.errorMessage.isNullOrBlank()) {
                     Surface(
                         color = RustCordColors.Dnd.copy(alpha = 0.2f),
@@ -822,110 +921,317 @@ fun MainScreen(
                     }
                 }
 
-                // Composer bar
-                if (state.selectedChannel != null) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(LocalRustCordPalette.current.sidebarBg)
-                            .navigationBarsPadding()
-                            .padding(horizontal = 6.dp, vertical = 8.dp)
+                // Phase 6: Slash Command Autocomplete Popup
+                val builtInSlashCommands = remember {
+                    listOf(
+                        SlashCommandItem("builtin_shrug", "shrug", "Append ¯\\_(ツ)_/¯ to your message", "/shrug ", true),
+                        SlashCommandItem("builtin_tableflip", "tableflip", "Append (╯°□°)╯︵ ┻━┻", "/tableflip ", true),
+                        SlashCommandItem("builtin_unflip", "unflip", "Append ┬─┬ノ( º _ ºノ)", "/unflip ", true),
+                        SlashCommandItem("builtin_me", "me", "Send an italicized action message", "/me ", true),
+                        SlashCommandItem("builtin_spoiler", "spoiler", "Wrap your message in spoiler tags", "/spoiler ", true),
+                        SlashCommandItem("builtin_status", "status", "Set presence (online|idle|dnd|invisible)", "/status online ", true),
+                        SlashCommandItem("builtin_thread", "thread", "Create a new thread in this channel", "/thread ", true),
+                        SlashCommandItem("builtin_search", "search", "Search messages in this server", "/search ", true),
+                        SlashCommandItem("builtin_clear", "clear", "Clear cached messages and refresh", "/clear", true)
+                    )
+                }
+                val slashQuery = if (composerText.startsWith("/") && state.editingMessage == null && !composerText.contains("\n")) {
+                    composerText.removePrefix("/").substringBefore(" ").lowercase()
+                } else {
+                    null
+                }
+                val matchingSlashCommands = remember(slashQuery, state.selectedGuildId, state.guildSlashCommands) {
+                    if (slashQuery == null) {
+                        emptyList()
+                    } else {
+                        val serverCmds = state.selectedGuildId?.let { state.guildSlashCommands[it] }.orEmpty()
+                        (builtInSlashCommands + serverCmds)
+                            .filter { it.name.lowercase().startsWith(slashQuery) || it.description.lowercase().contains(slashQuery) }
+                            .take(6)
+                    }
+                }
+
+                if (matchingSlashCommands.isNotEmpty() && !isRecordingVoiceMsg) {
+                    Surface(
+                        color = LocalRustCordPalette.current.elevatedBg,
+                        shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        IconButton(
-                            onClick = { filePicker.launch(arrayOf("*/*")) },
-                            enabled = state.editingMessage == null && !state.isSending
-                        ) {
-                            Icon(
-                                Icons.Rounded.AttachFile,
-                                contentDescription = "Attach file",
-                                tint = if (state.editingMessage == null) LocalRustCordPalette.current.textSecondary else LocalRustCordPalette.current.textMuted.copy(alpha = 0.4f)
+                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                            Text(
+                                text = "SLASH COMMANDS",
+                                color = LocalRustCordPalette.current.textMuted,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
                             )
+                            matchingSlashCommands.forEach { cmd ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            composerText = cmd.usage
+                                            state.selectedChannel?.id?.let { cid -> channelDrafts[cid] = cmd.usage }
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 7.dp)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = LocalRustCordPalette.current.blurple.copy(alpha = 0.2f)
+                                    ) {
+                                        Text(
+                                            text = "/${cmd.name}",
+                                            color = LocalRustCordPalette.current.blurple,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        text = cmd.description,
+                                        color = LocalRustCordPalette.current.textSecondary,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
                         }
+                    }
+                }
 
-                        OutlinedTextField(
-                            value = composerText,
-                            onValueChange = {
-                                composerText = it
-                                if (state.editingMessage == null) {
-                                    channelDrafts[state.selectedChannel.id] = it
-                                }
-                                viewModel.onComposerTextChanged(it)
-                            },
-                            placeholder = {
-                                Text(
-                                    "Message ${state.selectedChannel.displayName}",
-                                    color = LocalRustCordPalette.current.textMuted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            },
-                            trailingIcon = {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    IconButton(
-                                        onClick = {
-                                            showFormatBar = !showFormatBar
-                                            if (showFormatBar) showEmojiBar = false
-                                        },
-                                        modifier = Modifier.size(34.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.TextFormat,
-                                            contentDescription = "Formatting",
-                                            tint = if (showFormatBar) LocalRustCordPalette.current.blurple else LocalRustCordPalette.current.textMuted,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = {
-                                            showEmojiBar = !showEmojiBar
-                                            if (showEmojiBar) showFormatBar = false
-                                        },
-                                        modifier = Modifier.size(34.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.Mood,
-                                            contentDescription = "Quick emoji",
-                                            tint = if (showEmojiBar) LocalRustCordPalette.current.blurple else LocalRustCordPalette.current.textMuted,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                }
-                            },
-                            maxLines = 5,
-                            shape = RoundedCornerShape(22.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = LocalRustCordPalette.current.inputBg,
-                                unfocusedContainerColor = LocalRustCordPalette.current.inputBg,
-                                focusedBorderColor = Color.Transparent,
-                                unfocusedBorderColor = Color.Transparent
-                            ),
-                            modifier = Modifier.weight(1f)
-                        )
-
-                        Spacer(Modifier.width(6.dp))
-
-                        FilledIconButton(
-                            onClick = {
-                                val toSend = composerText
-                                val wasEditing = state.editingMessage != null
-                                showEmojiBar = false
-                                viewModel.sendMessage(toSend) { sentChannelId ->
-                                    if (!wasEditing) {
-                                        channelDrafts.remove(sentChannelId)
-                                    }
-                                    if (state.selectedChannel?.id == sentChannelId) {
-                                        composerText = if (wasEditing) channelDrafts[sentChannelId].orEmpty() else ""
-                                    }
-                                }
-                            },
-                            enabled = composerText.isNotBlank() && composerText.length <= 2000 && !state.isSending,
-                            colors = IconButtonDefaults.filledIconButtonColors(
-                                containerColor = LocalRustCordPalette.current.blurple,
-                                contentColor = Color.White
-                            )
+                // Composer bar / Phase 6 Voice Message Recorder
+                if (state.selectedChannel != null) {
+                    if (isRecordingVoiceMsg) {
+                        val secs = (voiceRecElapsedMs / 1000L).toInt()
+                        val timeLabel = String.format("%d:%02d", secs / 60, secs % 60)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(LocalRustCordPalette.current.sidebarBg)
+                                .navigationBarsPadding()
+                                .padding(horizontal = 10.dp, vertical = 10.dp)
                         ) {
-                            Icon(Icons.Rounded.Send, contentDescription = "Send")
+                            IconButton(
+                                onClick = {
+                                    isRecordingVoiceMsg = false
+                                    voiceRecorder.cancel()
+                                }
+                            ) {
+                                Icon(Icons.Rounded.Delete, contentDescription = "Cancel recording", tint = LocalRustCordPalette.current.dnd)
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(22.dp),
+                                color = LocalRustCordPalette.current.inputBg,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .clip(CircleShape)
+                                            .background(LocalRustCordPalette.current.dnd)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = timeLabel,
+                                        color = LocalRustCordPalette.current.textPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        voiceRecLevels.forEach { lvl ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height((6 + (lvl * 18f).toInt()).dp)
+                                                    .clip(RoundedCornerShape(2.dp))
+                                                    .background(LocalRustCordPalette.current.blurple)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            FilledIconButton(
+                                onClick = {
+                                    isRecordingVoiceMsg = false
+                                    voiceRecorder.stopAndFinalize()
+                                        .onSuccess { rec ->
+                                            viewModel.sendVoiceMessage(
+                                                oggBytes = rec.oggBytes,
+                                                durationSecs = rec.durationSecs,
+                                                waveformBase64 = rec.waveformBase64
+                                            )
+                                        }
+                                        .onFailure { err ->
+                                            viewModel.reportError(err.message ?: "Voice recording failed")
+                                        }
+                                },
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = LocalRustCordPalette.current.blurple,
+                                    contentColor = Color.White
+                                )
+                            ) {
+                                Icon(Icons.Rounded.Send, contentDescription = "Send voice message")
+                            }
+                        }
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(LocalRustCordPalette.current.sidebarBg)
+                                .navigationBarsPadding()
+                                .padding(horizontal = 8.dp, vertical = 8.dp)
+                        ) {
+                            FilledIconButton(
+                                onClick = { filePicker.launch(arrayOf("*/*")) },
+                                enabled = state.editingMessage == null && !state.isSending,
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = LocalRustCordPalette.current.inputBg,
+                                    contentColor = LocalRustCordPalette.current.textSecondary
+                                ),
+                                modifier = Modifier.size(38.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Add,
+                                    contentDescription = "Attach file",
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+
+                            Spacer(Modifier.width(6.dp))
+
+                            OutlinedTextField(
+                                value = composerText,
+                                onValueChange = {
+                                    composerText = it
+                                    if (state.editingMessage == null) {
+                                        channelDrafts[state.selectedChannel.id] = it
+                                    }
+                                    viewModel.onComposerTextChanged(it)
+                                },
+                                placeholder = {
+                                    val prefix = if (state.selectedChannel.type == 1 || state.selectedChannel.type == 3) "@" else "#"
+                                    Text(
+                                        "Message $prefix${state.selectedChannel.displayName}",
+                                        color = LocalRustCordPalette.current.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                trailingIcon = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(
+                                            onClick = {
+                                                showFormatBar = !showFormatBar
+                                                if (showFormatBar) showEmojiBar = false
+                                            },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.TextFormat,
+                                                contentDescription = "Formatting",
+                                                tint = if (showFormatBar) LocalRustCordPalette.current.blurple else LocalRustCordPalette.current.textMuted,
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                showEmojiBar = !showEmojiBar
+                                                if (showEmojiBar) showFormatBar = false
+                                            },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.Mood,
+                                                contentDescription = "Quick emoji",
+                                                tint = if (showEmojiBar) LocalRustCordPalette.current.blurple else LocalRustCordPalette.current.textMuted,
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                        }
+                                    }
+                                },
+                                maxLines = 5,
+                                shape = RoundedCornerShape(22.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = LocalRustCordPalette.current.inputBg,
+                                    unfocusedContainerColor = LocalRustCordPalette.current.inputBg,
+                                    focusedBorderColor = Color.Transparent,
+                                    unfocusedBorderColor = Color.Transparent
+                                ),
+                                modifier = Modifier.weight(1f)
+                            )
+
+                            Spacer(Modifier.width(6.dp))
+
+                            if (composerText.isBlank() && state.editingMessage == null) {
+                                FilledIconButton(
+                                    onClick = {
+                                        val hasMic = ContextCompat.checkSelfPermission(
+                                            context,
+                                            Manifest.permission.RECORD_AUDIO
+                                        ) == PackageManager.PERMISSION_GRANTED
+                                        if (hasMic) {
+                                            voiceRecorder.start()
+                                                .onSuccess { isRecordingVoiceMsg = true }
+                                                .onFailure { viewModel.reportError(it.message ?: "Could not start recording") }
+                                        } else {
+                                            voiceMsgPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                        }
+                                    },
+                                    enabled = !state.isSending,
+                                    colors = IconButtonDefaults.filledIconButtonColors(
+                                        containerColor = LocalRustCordPalette.current.inputBg,
+                                        contentColor = LocalRustCordPalette.current.textPrimary
+                                    ),
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Mic, contentDescription = "Record voice message", modifier = Modifier.size(20.dp))
+                                }
+                            } else {
+                                FilledIconButton(
+                                    onClick = {
+                                        val toSend = composerText
+                                        val wasEditing = state.editingMessage != null
+                                        showEmojiBar = false
+                                        val onSent: (String) -> Unit = { sentChannelId ->
+                                            if (!wasEditing) {
+                                                channelDrafts.remove(sentChannelId)
+                                            }
+                                            if (state.selectedChannel?.id == sentChannelId) {
+                                                composerText = if (wasEditing) channelDrafts[sentChannelId].orEmpty() else ""
+                                            }
+                                        }
+                                        val handledSlash = !wasEditing && viewModel.executeSlashCommand(toSend, onSent)
+                                        if (!handledSlash) {
+                                            viewModel.sendMessage(toSend, onSent)
+                                        }
+                                    },
+                                    enabled = composerText.isNotBlank() && composerText.length <= 2000 && !state.isSending,
+                                    colors = IconButtonDefaults.filledIconButtonColors(
+                                        containerColor = LocalRustCordPalette.current.blurple,
+                                        contentColor = Color.White
+                                    ),
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Send, contentDescription = "Send", modifier = Modifier.size(20.dp))
+                                }
+                            }
                         }
                     }
                 }
@@ -1345,8 +1651,7 @@ fun MainScreen(
             onDismiss = { viewModel.closeQuickSwitcher() },
             onJumpToChannel = { cid, gid -> viewModel.jumpToChannelById(cid, gid) },
             onJoinVoiceChannel = { voiceCh ->
-                pendingVoiceChannel = voiceCh
-                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                requestVoicePermissionsAndJoin(voiceCh)
             },
             onOpenForumChannel = { forumCh -> viewModel.openThreadsSheet(forumCh) },
             onSelectGuild = { gid ->

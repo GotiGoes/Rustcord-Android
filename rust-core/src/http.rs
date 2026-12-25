@@ -6,15 +6,55 @@ use anyhow::{anyhow, Context, Result};
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, USER_AGENT};
 use reqwest::{Client, Method, StatusCode};
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const API_BASE: &str = "https://discord.com/api/v9";
+
+const MAX_RATE_LIMIT_RETRIES: u32 = 5;
+const MAX_RETRY_AFTER_SECS: f64 = 60.0;
 
 #[derive(Clone)]
 pub struct DiscordHttp {
     client: Client,
     token: Arc<RwLock<String>>,
+    global_rate_limit_until_ms: Arc<AtomicU64>,
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn parse_rate_limit(headers: &HeaderMap, body: &str) -> (f64, bool) {
+    let parsed = serde_json::from_str::<Value>(body).ok();
+    let is_global = parsed
+        .as_ref()
+        .and_then(|v| v.get("global").and_then(|g| g.as_bool()))
+        .unwrap_or(false)
+        || headers
+            .get("x-ratelimit-global")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+
+    let body_wait = parsed
+        .as_ref()
+        .and_then(|v| v.get("retry_after").and_then(|r| r.as_f64()));
+    let header_wait = headers
+        .get("retry-after")
+        .or_else(|| headers.get("x-ratelimit-reset-after"))
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<f64>().ok());
+
+    let wait_secs = body_wait
+        .or(header_wait)
+        .unwrap_or(if is_global { 2.0 } else { 1.5 })
+        .clamp(0.25, MAX_RETRY_AFTER_SECS);
+    (wait_secs, is_global)
 }
 
 impl DiscordHttp {
@@ -27,7 +67,27 @@ impl DiscordHttp {
         Ok(Self {
             client,
             token: Arc::new(RwLock::new(token)),
+            global_rate_limit_until_ms: Arc::new(AtomicU64::new(0)),
         })
+    }
+
+    async fn wait_for_global_rate_limit(&self) {
+        let until_ms = self.global_rate_limit_until_ms.load(Ordering::Relaxed);
+        let now_ms = now_epoch_ms();
+        if until_ms > now_ms {
+            let sleep_ms = (until_ms - now_ms).min((MAX_RETRY_AFTER_SECS * 1000.0) as u64);
+            tokio::time::sleep(Duration::from_millis(sleep_ms)).await;
+        }
+    }
+
+    async fn handle_rate_limit(&self, headers: &HeaderMap, body: &str) {
+        let (wait_secs, is_global) = parse_rate_limit(headers, body);
+        let wait_ms = (wait_secs * 1000.0).ceil() as u64;
+        if is_global {
+            let target = now_epoch_ms().saturating_add(wait_ms);
+            self.global_rate_limit_until_ms.fetch_max(target, Ordering::Relaxed);
+        }
+        tokio::time::sleep(Duration::from_millis(wait_ms)).await;
     }
 
     pub fn set_token(&self, new_token: String) {
@@ -88,6 +148,7 @@ impl DiscordHttp {
 
         loop {
             attempts += 1;
+            self.wait_for_global_rate_limit().await;
             let mut req = self
                 .client
                 .request(method.clone(), &url)
@@ -98,15 +159,11 @@ impl DiscordHttp {
 
             let resp = req.send().await.with_context(|| format!("Network error on {}", path))?;
             let status = resp.status();
+            let resp_headers = resp.headers().clone();
             let text = resp.text().await.unwrap_or_default();
 
-            if status == StatusCode::TOO_MANY_REQUESTS && attempts <= 3 {
-                let wait_secs = serde_json::from_str::<Value>(&text)
-                    .ok()
-                    .and_then(|v| v.get("retry_after").and_then(|r| r.as_f64()))
-                    .unwrap_or(1.5)
-                    .clamp(0.25, 10.0);
-                tokio::time::sleep(Duration::from_secs_f64(wait_secs)).await;
+            if status == StatusCode::TOO_MANY_REQUESTS && attempts <= MAX_RATE_LIMIT_RETRIES {
+                self.handle_rate_limit(&resp_headers, &text).await;
                 continue;
             }
 
@@ -221,6 +278,7 @@ impl DiscordHttp {
 
         let v: Value = loop {
             attempts += 1;
+            self.wait_for_global_rate_limit().await;
             let resp = self
                 .client
                 .get(&url)
@@ -229,6 +287,7 @@ impl DiscordHttp {
                 .await
                 .with_context(|| format!("Network error on {}", path))?;
             let status = resp.status();
+            let resp_headers = resp.headers().clone();
             let text = resp.text().await.unwrap_or_default();
 
             if status == StatusCode::ACCEPTED {
@@ -236,13 +295,8 @@ impl DiscordHttp {
                     "Discord is still indexing this server's messages. Please try again in a moment."
                 ));
             }
-            if status == StatusCode::TOO_MANY_REQUESTS && attempts <= 3 {
-                let wait_secs = serde_json::from_str::<Value>(&text)
-                    .ok()
-                    .and_then(|j| j.get("retry_after").and_then(|r| r.as_f64()))
-                    .unwrap_or(1.5)
-                    .clamp(0.25, 10.0);
-                tokio::time::sleep(Duration::from_secs_f64(wait_secs)).await;
+            if status == StatusCode::TOO_MANY_REQUESTS && attempts <= MAX_RATE_LIMIT_RETRIES {
+                self.handle_rate_limit(&resp_headers, &text).await;
                 continue;
             }
             if !status.is_success() {
@@ -371,6 +425,7 @@ impl DiscordHttp {
                 .text("payload_json", payload_json.clone())
                 .part("files[0]", file_part);
 
+            self.wait_for_global_rate_limit().await;
             let resp = self
                 .client
                 .post(&url)
@@ -381,15 +436,11 @@ impl DiscordHttp {
                 .context("Failed to upload attachment")?;
 
             let status = resp.status();
+            let resp_headers = resp.headers().clone();
             let text = resp.text().await.unwrap_or_default();
 
-            if status == StatusCode::TOO_MANY_REQUESTS && attempts <= 3 {
-                let wait_secs = serde_json::from_str::<Value>(&text)
-                    .ok()
-                    .and_then(|v| v.get("retry_after").and_then(|r| r.as_f64()))
-                    .unwrap_or(1.5)
-                    .clamp(0.25, 10.0);
-                tokio::time::sleep(Duration::from_secs_f64(wait_secs)).await;
+            if status == StatusCode::TOO_MANY_REQUESTS && attempts <= MAX_RATE_LIMIT_RETRIES {
+                self.handle_rate_limit(&resp_headers, &text).await;
                 continue;
             }
 
@@ -633,6 +684,73 @@ impl DiscordHttp {
 
     pub async fn get_guild_roles(&self, guild_id: &str) -> Result<Value> {
         let path = format!("/guilds/{}/roles", guild_id);
+        self.request_json(Method::GET, &path, None).await
+    }
+
+    pub async fn send_voice_message(
+        &self,
+        channel_id: &str,
+        ogg_bytes: Vec<u8>,
+        duration_secs: f32,
+        waveform_b64: &str,
+        reply_to: Option<&str>,
+    ) -> Result<Message> {
+        let url = format!("{}/channels/{}/messages", API_BASE, channel_id);
+        let mut payload = json!({
+            "flags": 8192,
+            "attachments": [{
+                "id": "0",
+                "filename": "voice-message.ogg",
+                "duration_secs": duration_secs,
+                "waveform": waveform_b64
+            }]
+        });
+        if let Some(ref_id) = reply_to.filter(|s| !s.is_empty()) {
+            payload["message_reference"] = json!({ "message_id": ref_id });
+        }
+        let payload_json = payload.to_string();
+        let mut attempts = 0;
+
+        loop {
+            attempts += 1;
+            self.wait_for_global_rate_limit().await;
+
+            let file_part = reqwest::multipart::Part::bytes(ogg_bytes.clone())
+                .file_name("voice-message.ogg")
+                .mime_str("audio/ogg")
+                .context("Invalid audio/ogg MIME type")?;
+            let form = reqwest::multipart::Form::new()
+                .text("payload_json", payload_json.clone())
+                .part("files[0]", file_part);
+
+            let resp = self
+                .client
+                .post(&url)
+                .headers(self.base_headers()?)
+                .multipart(form)
+                .send()
+                .await
+                .context("Failed to upload voice message")?;
+
+            let status = resp.status();
+            let resp_headers = resp.headers().clone();
+            let text = resp.text().await.unwrap_or_default();
+
+            if status == StatusCode::TOO_MANY_REQUESTS && attempts <= MAX_RATE_LIMIT_RETRIES {
+                self.handle_rate_limit(&resp_headers, &text).await;
+                continue;
+            }
+
+            if !status.is_success() {
+                return Err(anyhow!("Voice message upload failed HTTP {}: {}", status.as_u16(), text));
+            }
+            let v: Value = serde_json::from_str(&text)?;
+            return Ok(serde_json::from_value(v)?);
+        }
+    }
+
+    pub async fn get_guild_commands(&self, guild_id: &str) -> Result<Value> {
+        let path = format!("/guilds/{}/application-command-index", guild_id);
         self.request_json(Method::GET, &path, None).await
     }
 }

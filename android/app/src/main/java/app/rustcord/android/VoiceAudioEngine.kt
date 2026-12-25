@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -11,6 +12,8 @@ import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -47,6 +50,8 @@ class VoiceAudioEngine(
     }
 
     private val running = AtomicBoolean(false)
+    private val captureAlive = AtomicBoolean(false)
+    private val playbackAlive = AtomicBoolean(false)
     @Volatile private var muted: Boolean = false
     @Volatile private var deafened: Boolean = false
     @Volatile private var vadThreshold: Double = VAD_RMS_THRESHOLD
@@ -62,8 +67,12 @@ class VoiceAudioEngine(
     private var captureThread: Thread? = null
     private var playbackThread: Thread? = null
     private var audioManager: AudioManager? = null
+    private var audioDeviceCallback: AudioDeviceCallback? = null
     private var previousAudioMode: Int = AudioManager.MODE_NORMAL
     private var previousSpeakerphoneOn: Boolean = false
+
+    fun isRunning(): Boolean = running.get() && (captureAlive.get() || playbackAlive.get())
+    fun isCaptureActive(): Boolean = captureAlive.get()
 
     fun setMuteDeaf(selfMute: Boolean, selfDeaf: Boolean) {
         muted = selfMute
@@ -205,6 +214,41 @@ class VoiceAudioEngine(
         }
     }
 
+    private fun isBluetoothDevice(dev: AudioDeviceInfo): Boolean {
+        val t = dev.type
+        if (t == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) return true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && t == AudioDeviceInfo.TYPE_BLE_HEADSET) {
+            return true
+        }
+        return false
+    }
+
+    private fun registerDeviceCallback(am: AudioManager) {
+        if (audioDeviceCallback != null) return
+        val cb = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+                if (!running.get()) return
+                if (outputRoute == AudioOutputRoute.BLUETOOTH && addedDevices.any { isBluetoothDevice(it) }) {
+                    applyOutputRoute(AudioOutputRoute.BLUETOOTH)
+                }
+            }
+
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+                if (!running.get()) return
+                if (outputRoute == AudioOutputRoute.BLUETOOTH && removedDevices.any { isBluetoothDevice(it) }) {
+                    if (!applyOutputRoute(AudioOutputRoute.BLUETOOTH)) {
+                        outputRoute = AudioOutputRoute.SPEAKER
+                        applyOutputRoute(AudioOutputRoute.SPEAKER)
+                    }
+                }
+            }
+        }
+        runCatching {
+            am.registerAudioDeviceCallback(cb, Handler(Looper.getMainLooper()))
+            audioDeviceCallback = cb
+        }
+    }
+
     @Suppress("DEPRECATION")
     @Synchronized
     fun start(selfMute: Boolean, selfDeaf: Boolean) {
@@ -212,14 +256,17 @@ class VoiceAudioEngine(
         deafened = selfDeaf
         val alreadyRunning = running.getAndSet(true)
 
-        if (!alreadyRunning) {
+        if (!alreadyRunning || audioManager == null) {
             runCatching {
                 val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
                 audioManager = am
                 if (am != null) {
-                    previousAudioMode = am.mode
-                    previousSpeakerphoneOn = am.isSpeakerphoneOn
+                    if (!alreadyRunning) {
+                        previousAudioMode = am.mode
+                        previousSpeakerphoneOn = am.isSpeakerphoneOn
+                    }
                     am.mode = AudioManager.MODE_IN_COMMUNICATION
+                    registerDeviceCallback(am)
                     if (!applyOutputRoute(outputRoute) && outputRoute == AudioOutputRoute.BLUETOOTH) {
                         outputRoute = AudioOutputRoute.SPEAKER
                         applyOutputRoute(AudioOutputRoute.SPEAKER)
@@ -245,20 +292,27 @@ class VoiceAudioEngine(
     @Suppress("DEPRECATION")
     @Synchronized
     fun stop() {
-        if (!running.getAndSet(false)) return
-        pttActive = false
+        val wasRunning = running.getAndSet(false)
         val cap = captureThread
         val play = playbackThread
-        captureThread = null
-        playbackThread = null
+        if (!wasRunning && cap == null && play == null && audioManager == null) return
+        pttActive = false
         cap?.interrupt()
         play?.interrupt()
-        runCatching { cap?.join(400L) }
-        runCatching { play?.join(400L) }
+        runCatching { cap?.join(1200L) }
+        runCatching { play?.join(1200L) }
+        if (cap?.isAlive != true) captureThread = null
+        if (play?.isAlive != true) playbackThread = null
+        captureAlive.set(false)
+        playbackAlive.set(false)
         ssrcToUser.clear()
         runCatching {
             val am = audioManager
             if (am != null) {
+                audioDeviceCallback?.let { cb ->
+                    runCatching { am.unregisterAudioDeviceCallback(cb) }
+                    audioDeviceCallback = null
+                }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     am.clearCommunicationDevice()
                 } else {
@@ -330,203 +384,263 @@ class VoiceAudioEngine(
 
     private fun runCaptureLoop() {
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
-        val hasMicPermission = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
-        if (!hasMicPermission) {
-            Log.w(TAG, "RECORD_AUDIO permission missing; mic capture skipped")
-            onError?.invoke("Microphone permission is required to transmit voice.")
-            return
-        }
-
-        val minBuf = AudioRecord.getMinBufferSize(
-            SAMPLE_RATE,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT
-        ).coerceAtLeast(FRAME_SAMPLES_PER_CH * 4)
-
-        var recorder: AudioRecord? = null
+        captureAlive.set(true)
         try {
-            recorder = createAudioRecord(minBuf * 2)
-            if (recorder == null) {
-                Log.e(TAG, "AudioRecord failed to initialize after retry")
-                onError?.invoke("Could not initialize microphone for voice capture.")
+            val hasMicPermission = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!hasMicPermission) {
+                Log.w(TAG, "RECORD_AUDIO permission missing; mic capture skipped")
+                onError?.invoke("Microphone permission is required to transmit voice.")
                 return
             }
-            var appliedBitrate = bitrateBps
-            val encoder = OpusEncoder(SAMPLE_RATE, CHANNELS, OpusApplication.OPUS_APPLICATION_VOIP).apply {
-                bitrate = appliedBitrate
-            }
-            val monoBuf = ShortArray(FRAME_SAMPLES_PER_CH)
-            val stereoBuf = ShortArray(STEREO_FRAME_SHORTS)
-            val opusOut = ByteArray(1275)
-            var hangover = 0
 
-            recorder.startRecording()
+            val minBuf = AudioRecord.getMinBufferSize(
+                SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            ).coerceAtLeast(FRAME_SAMPLES_PER_CH * 4)
+
+            var recoveryAttempt = 0
             while (running.get() && !Thread.currentThread().isInterrupted) {
-                val read = recorder.read(monoBuf, 0, FRAME_SAMPLES_PER_CH)
-                if (read < 0) break
-                if (read != FRAME_SAMPLES_PER_CH) continue
-                if (muted) {
-                    hangover = 0
-                    continue
-                }
-
-                val targetBitrate = bitrateBps
-                if (targetBitrate != appliedBitrate) {
-                    runCatching { encoder.bitrate = targetBitrate }
-                    appliedBitrate = targetBitrate
-                }
-
-                if (pushToTalkEnabled) {
-                    if (!pttActive) {
-                        hangover = 0
-                        continue
+                var recorder: AudioRecord? = null
+                var shouldRetry = false
+                try {
+                    recorder = createAudioRecord(minBuf * 2)
+                    if (recorder == null) {
+                        recoveryAttempt++
+                        if (recoveryAttempt <= 3 && running.get()) {
+                            Log.w(TAG, "AudioRecord init failed; retry $recoveryAttempt/3")
+                            Thread.sleep(400L * recoveryAttempt)
+                            continue
+                        }
+                        Log.e(TAG, "AudioRecord failed to initialize after retries")
+                        onError?.invoke("Could not initialize microphone for voice capture.")
+                        return
                     }
-                } else {
-                    var sumSq = 0.0
-                    for (i in 0 until FRAME_SAMPLES_PER_CH) {
-                        val s = monoBuf[i].toDouble()
-                        sumSq += s * s
+                    recoveryAttempt = 0
+
+                    var appliedBitrate = bitrateBps
+                    val encoder = OpusEncoder(SAMPLE_RATE, CHANNELS, OpusApplication.OPUS_APPLICATION_VOIP).apply {
+                        bitrate = appliedBitrate
                     }
-                    val rms = sqrt(sumSq / FRAME_SAMPLES_PER_CH)
-                    if (rms >= vadThreshold) {
-                        hangover = VAD_HANGOVER_FRAMES
-                    } else if (hangover > 0) {
-                        hangover--
-                    } else {
-                        continue
+                    val monoBuf = ShortArray(FRAME_SAMPLES_PER_CH)
+                    val stereoBuf = ShortArray(STEREO_FRAME_SHORTS)
+                    val opusOut = ByteArray(1275)
+                    var hangover = 0
+
+                    recorder.startRecording()
+                    while (running.get() && !Thread.currentThread().isInterrupted) {
+                        val read = recorder.read(monoBuf, 0, FRAME_SAMPLES_PER_CH)
+                        if (read < 0) {
+                            shouldRetry = running.get()
+                            break
+                        }
+                        if (read != FRAME_SAMPLES_PER_CH) continue
+                        if (muted) {
+                            hangover = 0
+                            continue
+                        }
+
+                        val targetBitrate = bitrateBps
+                        if (targetBitrate != appliedBitrate) {
+                            runCatching { encoder.bitrate = targetBitrate }
+                            appliedBitrate = targetBitrate
+                        }
+
+                        if (pushToTalkEnabled) {
+                            if (!pttActive) {
+                                hangover = 0
+                                continue
+                            }
+                        } else {
+                            var sumSq = 0.0
+                            for (i in 0 until FRAME_SAMPLES_PER_CH) {
+                                val s = monoBuf[i].toDouble()
+                                sumSq += s * s
+                            }
+                            val rms = sqrt(sumSq / FRAME_SAMPLES_PER_CH)
+                            if (rms >= vadThreshold) {
+                                hangover = VAD_HANGOVER_FRAMES
+                            } else if (hangover > 0) {
+                                hangover--
+                            } else {
+                                continue
+                            }
+                        }
+
+                        // Upmix mono mic capture to 48 kHz stereo PCM expected by Discord Opus
+                        for (i in 0 until FRAME_SAMPLES_PER_CH) {
+                            val s = monoBuf[i]
+                            stereoBuf[i * 2] = s
+                            stereoBuf[i * 2 + 1] = s
+                        }
+
+                        val encodedLen = runCatching {
+                            encoder.encode(stereoBuf, 0, FRAME_SAMPLES_PER_CH, opusOut, 0, opusOut.size)
+                        }.getOrDefault(0)
+
+                        if (encodedLen > 0) {
+                            RustCordBridge.sendVoiceOpus(opusOut.copyOf(encodedLen))
+                        }
                     }
+                } catch (t: Throwable) {
+                    if (t is InterruptedException || !running.get()) {
+                        return
+                    }
+                    Log.e(TAG, "Voice capture loop error", t)
+                    shouldRetry = true
+                } finally {
+                    runCatching { recorder?.stop() }
+                    runCatching { recorder?.release() }
                 }
 
-                // Upmix mono mic capture to 48 kHz stereo PCM expected by Discord Opus
-                for (i in 0 until FRAME_SAMPLES_PER_CH) {
-                    val s = monoBuf[i]
-                    stereoBuf[i * 2] = s
-                    stereoBuf[i * 2 + 1] = s
+                if (!shouldRetry || !running.get()) break
+                recoveryAttempt++
+                if (recoveryAttempt > 3) {
+                    onError?.invoke("Voice capture stopped unexpectedly.")
+                    break
                 }
-
-                val encodedLen = runCatching {
-                    encoder.encode(stereoBuf, 0, FRAME_SAMPLES_PER_CH, opusOut, 0, opusOut.size)
-                }.getOrDefault(0)
-
-                if (encodedLen > 0) {
-                    RustCordBridge.sendVoiceOpus(opusOut.copyOf(encodedLen))
-                }
-            }
-        } catch (t: Throwable) {
-            if (running.get() && t !is InterruptedException) {
-                Log.e(TAG, "Voice capture loop failed", t)
-                onError?.invoke("Voice capture stopped unexpectedly.")
+                runCatching { Thread.sleep(400L * recoveryAttempt) }
             }
         } finally {
-            runCatching { recorder?.stop() }
-            runCatching { recorder?.release() }
+            captureAlive.set(false)
+            if (!playbackAlive.get()) {
+                running.set(false)
+            }
         }
     }
 
     private fun runPlaybackLoop() {
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
-        val minBuf = AudioTrack.getMinBufferSize(
-            SAMPLE_RATE,
-            AudioFormat.CHANNEL_OUT_STEREO,
-            AudioFormat.ENCODING_PCM_16BIT
-        ).coerceAtLeast(STEREO_FRAME_SHORTS * 4)
-
-        var track: AudioTrack? = null
+        playbackAlive.set(true)
         try {
-            track = createAudioTrack(minBuf * 2)
-            if (track == null) {
-                Log.e(TAG, "AudioTrack failed to initialize after retry")
-                onError?.invoke("Could not initialize audio playback for voice.")
-                return
-            }
-            track.play()
+            val minBuf = AudioTrack.getMinBufferSize(
+                SAMPLE_RATE,
+                AudioFormat.CHANNEL_OUT_STEREO,
+                AudioFormat.ENCODING_PCM_16BIT
+            ).coerceAtLeast(STEREO_FRAME_SHORTS * 4)
 
-            val decoders = LinkedHashMap<Int, OpusDecoder>()
-            val decodeBuf = ShortArray(STEREO_FRAME_SHORTS)
-            val mixBuf = IntArray(STEREO_FRAME_SHORTS)
-            val outBuf = ShortArray(STEREO_FRAME_SHORTS)
-
+            var recoveryAttempt = 0
             while (running.get() && !Thread.currentThread().isInterrupted) {
-                val packed = RustCordBridge.pollVoiceAudio()
-                if (packed.isEmpty() || deafened) {
-                    Thread.sleep(15L)
-                    continue
-                }
-
-                val bb = ByteBuffer.wrap(packed).order(ByteOrder.BIG_ENDIAN)
-                val framesBySsrc = LinkedHashMap<Int, MutableList<ByteArray>>()
-                while (bb.remaining() >= 6) {
-                    val ssrc = bb.int
-                    val len = bb.short.toInt() and 0xFFFF
-                    if (len <= 0 || bb.remaining() < len) break
-                    val opus = ByteArray(len)
-                    bb.get(opus)
-                    framesBySsrc.getOrPut(ssrc) { ArrayList(2) }.add(opus)
-                }
-
-                if (framesBySsrc.isEmpty()) {
-                    Thread.sleep(10L)
-                    continue
-                }
-
-                val maxBatch = framesBySsrc.values.maxOf { it.size }
-                for (step in 0 until maxBatch) {
-                    mixBuf.fill(0)
-                    var anyDecoded = false
-                    var maxSamples = 0
-
-                    for ((ssrc, list) in framesBySsrc) {
-                        if (step >= list.size) continue
-                        val uid = ssrcToUser[ssrc]
-                        if (uid != null && locallyMutedUsers[uid] == true) continue
-                        val gain = if (uid != null) (userVolumes[uid] ?: 1.0f) else 1.0f
-                        if (gain <= 0.001f) continue
-
-                        val opus = list[step]
-                        val decoder = decoders.getOrPut(ssrc) {
-                            if (decoders.size >= MAX_DECODERS) {
-                                decoders.keys.firstOrNull()?.let { decoders.remove(it) }
-                            }
-                            OpusDecoder(SAMPLE_RATE, CHANNELS)
+                var track: AudioTrack? = null
+                var shouldRetry = false
+                try {
+                    track = createAudioTrack(minBuf * 2)
+                    if (track == null) {
+                        recoveryAttempt++
+                        if (recoveryAttempt <= 3 && running.get()) {
+                            Log.w(TAG, "AudioTrack init failed; retry $recoveryAttempt/3")
+                            Thread.sleep(400L * recoveryAttempt)
+                            continue
                         }
-                        val decodedPerCh = runCatching {
-                            decoder.decode(opus, 0, opus.size, decodeBuf, 0, FRAME_SAMPLES_PER_CH, false)
-                        }.getOrDefault(0)
-                        if (decodedPerCh > 0) {
-                            val totalShorts = (decodedPerCh * CHANNELS).coerceAtMost(STEREO_FRAME_SHORTS)
-                            if (gain == 1.0f) {
-                                for (i in 0 until totalShorts) {
-                                    mixBuf[i] += decodeBuf[i].toInt()
+                        Log.e(TAG, "AudioTrack failed to initialize after retries")
+                        onError?.invoke("Could not initialize audio playback for voice.")
+                        return
+                    }
+                    recoveryAttempt = 0
+                    track.play()
+
+                    val decoders = LinkedHashMap<Int, OpusDecoder>()
+                    val decodeBuf = ShortArray(STEREO_FRAME_SHORTS)
+                    val mixBuf = IntArray(STEREO_FRAME_SHORTS)
+                    val outBuf = ShortArray(STEREO_FRAME_SHORTS)
+
+                    while (running.get() && !Thread.currentThread().isInterrupted) {
+                        val packed = RustCordBridge.pollVoiceAudio()
+                        if (packed.isEmpty() || deafened) {
+                            Thread.sleep(15L)
+                            continue
+                        }
+
+                        val bb = ByteBuffer.wrap(packed).order(ByteOrder.BIG_ENDIAN)
+                        val framesBySsrc = LinkedHashMap<Int, MutableList<ByteArray>>()
+                        while (bb.remaining() >= 6) {
+                            val ssrc = bb.int
+                            val len = bb.short.toInt() and 0xFFFF
+                            if (len <= 0 || bb.remaining() < len) break
+                            val opus = ByteArray(len)
+                            bb.get(opus)
+                            framesBySsrc.getOrPut(ssrc) { ArrayList(2) }.add(opus)
+                        }
+
+                        if (framesBySsrc.isEmpty()) {
+                            Thread.sleep(10L)
+                            continue
+                        }
+
+                        val maxBatch = framesBySsrc.values.maxOf { it.size }
+                        for (step in 0 until maxBatch) {
+                            mixBuf.fill(0)
+                            var anyDecoded = false
+                            var maxSamples = 0
+
+                            for ((ssrc, list) in framesBySsrc) {
+                                if (step >= list.size) continue
+                                val uid = ssrcToUser[ssrc]
+                                if (uid != null && locallyMutedUsers[uid] == true) continue
+                                val gain = if (uid != null) (userVolumes[uid] ?: 1.0f) else 1.0f
+                                if (gain <= 0.001f) continue
+
+                                val opus = list[step]
+                                val decoder = decoders.getOrPut(ssrc) {
+                                    if (decoders.size >= MAX_DECODERS) {
+                                        decoders.keys.firstOrNull()?.let { decoders.remove(it) }
+                                    }
+                                    OpusDecoder(SAMPLE_RATE, CHANNELS)
                                 }
-                            } else {
-                                for (i in 0 until totalShorts) {
-                                    mixBuf[i] += (decodeBuf[i] * gain).toInt()
+                                val decodedPerCh = runCatching {
+                                    decoder.decode(opus, 0, opus.size, decodeBuf, 0, FRAME_SAMPLES_PER_CH, false)
+                                }.getOrDefault(0)
+                                if (decodedPerCh > 0) {
+                                    val totalShorts = (decodedPerCh * CHANNELS).coerceAtMost(STEREO_FRAME_SHORTS)
+                                    if (gain == 1.0f) {
+                                        for (i in 0 until totalShorts) {
+                                            mixBuf[i] += decodeBuf[i].toInt()
+                                        }
+                                    } else {
+                                        for (i in 0 until totalShorts) {
+                                            mixBuf[i] += (decodeBuf[i] * gain).toInt()
+                                        }
+                                    }
+                                    if (totalShorts > maxSamples) maxSamples = totalShorts
+                                    anyDecoded = true
                                 }
                             }
-                            if (totalShorts > maxSamples) maxSamples = totalShorts
-                            anyDecoded = true
+
+                            if (anyDecoded && maxSamples > 0) {
+                                for (i in 0 until maxSamples) {
+                                    outBuf[i] = mixBuf[i].coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                                }
+                                track.write(outBuf, 0, maxSamples)
+                            }
                         }
                     }
-
-                    if (anyDecoded && maxSamples > 0) {
-                        for (i in 0 until maxSamples) {
-                            outBuf[i] = mixBuf[i].coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
-                        }
-                        track.write(outBuf, 0, maxSamples)
+                } catch (t: Throwable) {
+                    if (t is InterruptedException || !running.get()) {
+                        return
                     }
+                    Log.e(TAG, "Voice playback loop error", t)
+                    shouldRetry = true
+                } finally {
+                    runCatching { track?.stop() }
+                    runCatching { track?.release() }
                 }
-            }
-        } catch (t: Throwable) {
-            if (running.get() && t !is InterruptedException) {
-                Log.e(TAG, "Voice playback loop failed", t)
-                onError?.invoke("Voice playback stopped unexpectedly.")
+
+                if (!shouldRetry || !running.get()) break
+                recoveryAttempt++
+                if (recoveryAttempt > 3) {
+                    onError?.invoke("Voice playback stopped unexpectedly.")
+                    break
+                }
+                runCatching { Thread.sleep(400L * recoveryAttempt) }
             }
         } finally {
-            runCatching { track?.stop() }
-            runCatching { track?.release() }
+            playbackAlive.set(false)
+            if (!captureAlive.get()) {
+                running.set(false)
+            }
         }
     }
 }

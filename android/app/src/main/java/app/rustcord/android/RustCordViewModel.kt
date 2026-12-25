@@ -116,6 +116,7 @@ data class RustCordUiState(
     val streamerMode: Boolean = false,
     val guildRoles: Map<String, List<DiscordRole>> = emptyMap(),
     val memberRoleIds: Map<String, Map<String, List<String>>> = emptyMap(),
+    val guildSlashCommands: Map<String, List<SlashCommandItem>> = emptyMap(),
     val errorMessage: String? = null
 ) {
     val activeChannels: List<DiscordChannel>
@@ -395,6 +396,15 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                 RustCordBridge.getGuildRoles(guildId).onSuccess { roles ->
                     _state.update { s ->
                         s.copy(guildRoles = s.guildRoles + (guildId to roles))
+                    }
+                }
+            }
+        }
+        if (!_state.value.guildSlashCommands.containsKey(guildId)) {
+            viewModelScope.launch {
+                RustCordBridge.getGuildCommands(guildId).onSuccess { cmds ->
+                    _state.update { s ->
+                        s.copy(guildSlashCommands = s.guildSlashCommands + (guildId to cmds))
                     }
                 }
             }
@@ -1402,6 +1412,115 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
     fun setAutoMuteOnVoiceJoin(enabled: Boolean) {
         storage.setAutoMuteOnVoiceJoin(enabled)
         _state.update { it.copy(autoMuteOnVoiceJoin = enabled) }
+    }
+
+    fun sendVoiceMessage(
+        oggBytes: ByteArray,
+        durationSecs: Float,
+        waveformBase64: String,
+        onDone: (String) -> Unit = {}
+    ) {
+        val ch = _state.value.selectedChannel ?: return
+        val replyId = _state.value.replyingTo?.id
+        _state.update { it.copy(isSending = true, replyingTo = null) }
+        viewModelScope.launch {
+            RustCordBridge.sendVoiceMessage(ch.id, oggBytes, durationSecs, waveformBase64, replyId)
+                .onSuccess { msg ->
+                    _state.update { cur ->
+                        val nextMsgs = if (cur.selectedChannel?.id == ch.id && cur.messages.none { it.id == msg.id }) {
+                            cur.messages + msg
+                        } else {
+                            cur.messages
+                        }
+                        cur.copy(isSending = false, messages = nextMsgs)
+                    }
+                    onDone(ch.id)
+                }
+                .onFailure { err ->
+                    _state.update {
+                        it.copy(
+                            isSending = false,
+                            errorMessage = err.message ?: "Failed to send voice message"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun executeSlashCommand(rawInput: String, onHandled: (String) -> Unit): Boolean {
+        val trimmed = rawInput.trim()
+        if (!trimmed.startsWith("/")) return false
+        val ch = _state.value.selectedChannel ?: return false
+        val parts = trimmed.split(Regex("\s+"), limit = 2)
+        val cmd = parts[0].lowercase()
+        val arg = parts.getOrNull(1)?.trim().orEmpty()
+
+        return when (cmd) {
+            "/shrug" -> {
+                val msg = if (arg.isNotEmpty()) "$arg ¯\\_(ツ)_/¯" else "¯\\_(ツ)_/¯"
+                sendMessage(msg, onHandled)
+                true
+            }
+            "/tableflip" -> {
+                val msg = if (arg.isNotEmpty()) "$arg (╯°□°)╯︵ ┻━┻" else "(╯°□°)╯︵ ┻━┻"
+                sendMessage(msg, onHandled)
+                true
+            }
+            "/unflip" -> {
+                val msg = if (arg.isNotEmpty()) "$arg ┬─┬ノ( º _ ºノ)" else "┬─┬ノ( º _ ºノ)"
+                sendMessage(msg, onHandled)
+                true
+            }
+            "/me" -> {
+                if (arg.isBlank()) {
+                    reportError("Usage: /me <action>")
+                } else {
+                    sendMessage("_${arg}_", onHandled)
+                }
+                true
+            }
+            "/spoiler" -> {
+                if (arg.isBlank()) {
+                    reportError("Usage: /spoiler <text>")
+                } else {
+                    sendMessage("||$arg||", onHandled)
+                }
+                true
+            }
+            "/status" -> {
+                val sParts = arg.split(Regex("\s+"), limit = 2)
+                val statusKey = sParts.getOrNull(0)?.lowercase().orEmpty()
+                val customText = sParts.getOrNull(1).orEmpty()
+                if (statusKey in listOf("online", "idle", "dnd", "invisible")) {
+                    setPresence(statusKey, customText)
+                    onHandled(ch.id)
+                } else {
+                    reportError("Usage: /status <online|idle|dnd|invisible> [message]")
+                }
+                true
+            }
+            "/thread" -> {
+                if (arg.isBlank()) {
+                    reportError("Usage: /thread <thread name>")
+                } else {
+                    createThread(ch.id, arg, null, null)
+                    onHandled(ch.id)
+                }
+                true
+            }
+            "/search" -> {
+                openSearchSheet()
+                if (arg.isNotBlank()) searchMessages(arg)
+                onHandled(ch.id)
+                true
+            }
+            "/clear" -> {
+                clearCache()
+                onHandled(ch.id)
+                true
+            }
+            else -> false
+        }
     }
 
     fun setStreamerMode(enabled: Boolean) {
