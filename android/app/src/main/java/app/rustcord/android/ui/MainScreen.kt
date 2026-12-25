@@ -1,7 +1,9 @@
 package app.rustcord.android.ui
 
 import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Build
+import androidx.core.content.ContextCompat
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import android.provider.OpenableColumns
