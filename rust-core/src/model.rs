@@ -48,6 +48,10 @@ pub struct Channel {
     pub last_message_id: Option<String>,
     #[serde(default)]
     pub recipients: Vec<User>,
+    #[serde(default)]
+    pub message_count: Option<u32>,
+    #[serde(default)]
+    pub total_message_sent: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -171,6 +175,12 @@ pub struct Message {
     pub message_reference: Option<MessageReference>,
     #[serde(default)]
     pub referenced_message: Option<Box<ReferencedMessage>>,
+    #[serde(default)]
+    pub sticker_items: Vec<Value>,
+    #[serde(default)]
+    pub poll: Option<Value>,
+    #[serde(default)]
+    pub message_snapshots: Vec<Value>,
 }
 
 /// Event pushed from the Rust Gateway loop to the Kotlin UI polling queue.

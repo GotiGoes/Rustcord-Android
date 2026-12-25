@@ -238,7 +238,8 @@ class TokenStorage(context: Context) {
                     guildId = o.optString("guildId").takeIf { it.isNotBlank() },
                     name = o.optString("name", "channel"),
                     isDm = o.optBoolean("isDm", false),
-                    isVoice = o.optBoolean("isVoice", false)
+                    isVoice = o.optBoolean("isVoice", false),
+                    isForum = o.optBoolean("isForum", false)
                 )
             }
         }.getOrElse { emptyList() }
@@ -254,6 +255,7 @@ class TokenStorage(context: Context) {
                     put("name", f.name)
                     put("isDm", f.isDm)
                     put("isVoice", f.isVoice)
+                    put("isForum", f.isForum)
                 }
             )
         }

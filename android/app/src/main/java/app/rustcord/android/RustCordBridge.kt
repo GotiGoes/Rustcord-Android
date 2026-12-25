@@ -48,6 +48,10 @@ object RustCordBridge {
     @JvmStatic private external fun nativeGetRelationships(): String
     @JvmStatic private external fun nativeSendFriendRequest(username: String): String
     @JvmStatic private external fun nativeManageRelationship(userId: String, action: String): String
+    @JvmStatic private external fun nativeGetThreads(guildId: String, channelId: String): String
+    @JvmStatic private external fun nativeCreateThread(channelId: String, name: String, messageId: String, initialContent: String): String
+    @JvmStatic private external fun nativeVotePoll(channelId: String, messageId: String, answerIdsCsv: String): String
+    @JvmStatic private external fun nativeForwardMessage(targetChannelId: String, sourceChannelId: String, sourceMessageId: String): String
 
     private fun unwrapObject(raw: String): Result<JSONObject> = runCatching {
         val obj = JSONObject(raw)
@@ -200,5 +204,36 @@ object RustCordBridge {
 
     suspend fun manageRelationship(userId: String, action: String): Result<Unit> = withContext(Dispatchers.IO) {
         unwrapUnit(nativeManageRelationship(userId, action))
+    }
+
+    suspend fun getThreads(guildId: String, channelId: String = ""): Result<List<DiscordChannel>> =
+        withContext(Dispatchers.IO) {
+            unwrapArray(nativeGetThreads(guildId, channelId)).map { DiscordParsers.parseChannels(it) }
+        }
+
+    suspend fun createThread(
+        channelId: String,
+        name: String,
+        messageId: String = "",
+        initialContent: String = ""
+    ): Result<DiscordChannel> = withContext(Dispatchers.IO) {
+        unwrapObject(nativeCreateThread(channelId, name, messageId, initialContent)).map { obj ->
+            DiscordParsers.parseChannels(JSONArray().put(obj)).first()
+        }
+    }
+
+    suspend fun votePoll(channelId: String, messageId: String, answerIds: List<Int>): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            unwrapUnit(nativeVotePoll(channelId, messageId, answerIds.joinToString(",")))
+        }
+
+    suspend fun forwardMessage(
+        targetChannelId: String,
+        sourceChannelId: String,
+        sourceMessageId: String
+    ): Result<DiscordMessage> = withContext(Dispatchers.IO) {
+        unwrapObject(nativeForwardMessage(targetChannelId, sourceChannelId, sourceMessageId)).map {
+            DiscordParsers.parseMessage(it)
+        }
     }
 }

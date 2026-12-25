@@ -47,10 +47,13 @@ data class DiscordChannel(
     val topic: String? = null,
     val position: Int = 0,
     val parentId: String? = null,
-    val recipients: List<DiscordUser> = emptyList()
+    val recipients: List<DiscordUser> = emptyList(),
+    val messageCount: Int = 0
 ) {
     val isCategory: Boolean get() = type == 4
     val isVoice: Boolean get() = type == 2 || type == 13
+    val isForum: Boolean get() = type == 15 || type == 16
+    val isThread: Boolean get() = type in listOf(10, 11, 12)
     val isTextLike: Boolean get() = type in listOf(0, 1, 3, 5, 10, 11, 12)
 
     val displayName: String
@@ -128,6 +131,44 @@ data class ReferencedMessage(
     val content: String
 )
 
+data class DiscordSticker(
+    val id: String,
+    val name: String,
+    val formatType: Int
+) {
+    val imageUrl: String?
+        get() = when (formatType) {
+            1, 2, 4 -> "https://media.discordapp.net/stickers/$id.png?size=160"
+            else -> null
+        }
+}
+
+data class DiscordPollAnswer(
+    val id: Int,
+    val text: String,
+    val emoji: String?,
+    val count: Int,
+    val meVoted: Boolean
+)
+
+data class DiscordPoll(
+    val question: String,
+    val answers: List<DiscordPollAnswer>,
+    val allowMultiselect: Boolean,
+    val isFinalized: Boolean,
+    val expiry: String?
+) {
+    val totalVotes: Int get() = answers.sumOf { it.count }
+}
+
+data class ForwardedSnapshot(
+    val content: String,
+    val timestamp: String,
+    val attachments: List<DiscordAttachment>,
+    val embeds: List<DiscordEmbed>,
+    val stickers: List<DiscordSticker>
+)
+
 data class DiscordMessage(
     val id: String,
     val channelId: String,
@@ -139,7 +180,10 @@ data class DiscordMessage(
     val attachments: List<DiscordAttachment>,
     val embeds: List<DiscordEmbed>,
     val reactions: List<DiscordReaction>,
-    val referencedMessage: ReferencedMessage?
+    val referencedMessage: ReferencedMessage?,
+    val stickers: List<DiscordSticker> = emptyList(),
+    val poll: DiscordPoll? = null,
+    val forwardedSnapshot: ForwardedSnapshot? = null
 )
 
 data class VoiceParticipant(
@@ -192,7 +236,8 @@ object DiscordParsers {
                 topic = o.optStr("topic"),
                 position = o.optInt("position", 0),
                 parentId = o.optStr("parent_id"),
-                recipients = recipients
+                recipients = recipients,
+                messageCount = o.optInt("message_count", o.optInt("total_message_sent", 0))
             )
         }
 
@@ -274,6 +319,67 @@ object DiscordParsers {
             null
         }
 
+        fun parseStickers(arr: JSONArray?): List<DiscordSticker> {
+            if (arr == null) return emptyList()
+            return (0 until arr.length()).mapNotNull { i ->
+                val s = arr.optJSONObject(i) ?: return@mapNotNull null
+                val sid = s.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                DiscordSticker(
+                    id = sid,
+                    name = s.optString("name", "Sticker"),
+                    formatType = s.optInt("format_type", 1)
+                )
+            }
+        }
+
+        val stickers = parseStickers(o.optJSONArray("sticker_items"))
+
+        val pollObj = o.optJSONObject("poll")
+        val poll = if (pollObj != null) {
+            val qText = pollObj.optJSONObject("question")?.optString("text", "") ?: ""
+            val resultsObj = pollObj.optJSONObject("results")
+            val countMap = mutableMapOf<Int, Pair<Int, Boolean>>()
+            val countsArr = resultsObj?.optJSONArray("answer_counts")
+            if (countsArr != null) {
+                for (i in 0 until countsArr.length()) {
+                    val c = countsArr.optJSONObject(i) ?: continue
+                    countMap[c.optInt("id")] = c.optInt("count", 0) to c.optBoolean("me_voted", false)
+                }
+            }
+            val ansArr = pollObj.optJSONArray("answers")
+            val answers = if (ansArr != null) {
+                (0 until ansArr.length()).mapNotNull { i ->
+                    val a = ansArr.optJSONObject(i) ?: return@mapNotNull null
+                    val aid = a.optInt("answer_id", i + 1)
+                    val media = a.optJSONObject("poll_media")
+                    val aText = media?.optString("text", "") ?: ""
+                    val aEmoji = media?.optJSONObject("emoji")?.optStr("name")
+                    val (cnt, meV) = countMap[aid] ?: (0 to false)
+                    DiscordPollAnswer(aid, aText, aEmoji, cnt, meV)
+                }
+            } else emptyList()
+            if (qText.isNotBlank() && answers.isNotEmpty()) {
+                DiscordPoll(
+                    question = qText,
+                    answers = answers,
+                    allowMultiselect = pollObj.optBoolean("allow_multiselect", false),
+                    isFinalized = resultsObj?.optBoolean("is_finalized", false) ?: false,
+                    expiry = pollObj.optStr("expiry")
+                )
+            } else null
+        } else null
+
+        val snapArr = o.optJSONArray("message_snapshots")
+        val forwarded = snapArr?.optJSONObject(0)?.optJSONObject("message")?.let { sm ->
+            ForwardedSnapshot(
+                content = sm.optString("content", ""),
+                timestamp = sm.optString("timestamp", ""),
+                attachments = parseAttachments(sm.optJSONArray("attachments")),
+                embeds = parseEmbeds(sm.optJSONArray("embeds")),
+                stickers = parseStickers(sm.optJSONArray("sticker_items"))
+            )
+        }
+
         return DiscordMessage(
             id = o.optString("id"),
             channelId = o.optString("channel_id"),
@@ -285,7 +391,10 @@ object DiscordParsers {
             attachments = attachments,
             embeds = embeds,
             reactions = reactions,
-            referencedMessage = ref
+            referencedMessage = ref,
+            stickers = stickers,
+            poll = poll,
+            forwardedSnapshot = forwarded
         )
     }
 
@@ -344,7 +453,8 @@ data class FavoriteChannel(
     val guildId: String?,
     val name: String,
     val isDm: Boolean,
-    val isVoice: Boolean
+    val isVoice: Boolean,
+    val isForum: Boolean = false
 )
 
 data class SavedAccount(

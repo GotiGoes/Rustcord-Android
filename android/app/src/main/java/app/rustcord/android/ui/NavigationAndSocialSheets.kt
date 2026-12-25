@@ -41,6 +41,7 @@ fun QuickSwitcherSheet(
     onDismiss: () -> Unit,
     onJumpToChannel: (String, String?) -> Unit,
     onJoinVoiceChannel: (DiscordChannel) -> Unit,
+    onOpenForumChannel: (DiscordChannel) -> Unit,
     onSelectGuild: (String) -> Unit,
     onOpenDmWithUser: (DiscordUser) -> Unit
 ) {
@@ -81,7 +82,7 @@ fun QuickSwitcherSheet(
         state.guildChannels.forEach { (gid, channels) ->
             val gName = guildNameMap[gid] ?: "Server"
             channels.forEach { ch ->
-                if ((ch.isTextLike || ch.isVoice) && ch.id !in seenChannelIds) {
+                if ((ch.isTextLike || ch.isVoice || ch.isForum) && ch.id !in seenChannelIds) {
                     if (q.isEmpty() || ch.displayName.lowercase().contains(q) || gName.lowercase().contains(q)) {
                         list.add(SwitcherEntry.GuildCh(ch, gid, gName))
                         seenChannelIds.add(ch.id)
@@ -183,18 +184,20 @@ fun QuickSwitcherSheet(
                                 badge = if (item.fav.isVoice) "VOICE" else "FAV",
                                 onClick = {
                                     onDismiss()
-                                    if (item.fav.isVoice) {
-                                        val voiceCh = state.guildChannels[item.fav.guildId]
-                                            ?.firstOrNull { it.id == item.fav.channelId }
-                                            ?: DiscordChannel(
-                                                id = item.fav.channelId,
-                                                guildId = item.fav.guildId,
-                                                name = item.fav.name,
-                                                type = 2
-                                            )
-                                        onJoinVoiceChannel(voiceCh)
-                                    } else {
-                                        onJumpToChannel(item.fav.channelId, item.fav.guildId)
+                                    when {
+                                        item.fav.isVoice -> {
+                                            val voiceCh = state.guildChannels[item.fav.guildId]
+                                                ?.firstOrNull { it.id == item.fav.channelId }
+                                                ?: DiscordChannel(id = item.fav.channelId, guildId = item.fav.guildId, name = item.fav.name, type = 2)
+                                            onJoinVoiceChannel(voiceCh)
+                                        }
+                                        item.fav.isForum -> {
+                                            val forumCh = state.guildChannels[item.fav.guildId]
+                                                ?.firstOrNull { it.id == item.fav.channelId }
+                                                ?: DiscordChannel(id = item.fav.channelId, guildId = item.fav.guildId, name = item.fav.name, type = 15)
+                                            onOpenForumChannel(forumCh)
+                                        }
+                                        else -> onJumpToChannel(item.fav.channelId, item.fav.guildId)
                                     }
                                 }
                             )
@@ -225,10 +228,10 @@ fun QuickSwitcherSheet(
                                 },
                                 onClick = {
                                     onDismiss()
-                                    if (item.channel.isVoice) {
-                                        onJoinVoiceChannel(item.channel)
-                                    } else {
-                                        onJumpToChannel(item.channel.id, item.guildId)
+                                    when {
+                                        item.channel.isVoice -> onJoinVoiceChannel(item.channel)
+                                        item.channel.isForum -> onOpenForumChannel(item.channel)
+                                        else -> onJumpToChannel(item.channel.id, item.guildId)
                                     }
                                 }
                             )

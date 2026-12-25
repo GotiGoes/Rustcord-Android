@@ -180,8 +180,42 @@ impl DiscordHttp {
     }
 
     pub async fn search_guild_messages(&self, guild_id: &str, query: &str) -> Result<Vec<Message>> {
-        let encoded = url_encode(query);
-        let path = format!("/guilds/{}/messages/search?content={}", guild_id, encoded);
+        let mut params: Vec<String> = Vec::new();
+        let mut content_parts: Vec<&str> = Vec::new();
+        for token in query.split_whitespace() {
+            let lower = token.to_ascii_lowercase();
+            if let Some(val) = lower.strip_prefix("has:") {
+                if !val.is_empty() {
+                    params.push(format!("has={}", url_encode(val)));
+                }
+            } else if let Some(val) = lower.strip_prefix("from:") {
+                if val.chars().all(|c| c.is_ascii_digit()) && !val.is_empty() {
+                    params.push(format!("author_id={}", url_encode(val)));
+                } else {
+                    content_parts.push(token);
+                }
+            } else if let Some(val) = lower.strip_prefix("in:") {
+                if val.chars().all(|c| c.is_ascii_digit()) && !val.is_empty() {
+                    params.push(format!("channel_id={}", url_encode(val)));
+                } else {
+                    content_parts.push(token);
+                }
+            } else if let Some(val) = lower.strip_prefix("pinned:") {
+                if val == "true" || val == "false" {
+                    params.push(format!("pinned={}", val));
+                }
+            } else {
+                content_parts.push(token);
+            }
+        }
+        let content_str = content_parts.join(" ");
+        if !content_str.trim().is_empty() {
+            params.push(format!("content={}", url_encode(content_str.trim())));
+        }
+        if params.is_empty() {
+            params.push(format!("content={}", url_encode(query.trim())));
+        }
+        let path = format!("/guilds/{}/messages/search?{}", guild_id, params.join("&"));
         let url = format!("{}{}", API_BASE, path);
         let mut attempts = 0;
 
@@ -464,6 +498,118 @@ impl DiscordHttp {
             }
         }
         Ok(())
+    }
+
+    pub async fn get_threads(&self, guild_id: &str, channel_id: Option<&str>) -> Result<Vec<Channel>> {
+        let mut out: Vec<Channel> = Vec::new();
+        let mut seen = std::collections::HashSet::<String>::new();
+
+        if !guild_id.is_empty() {
+            let active_path = format!("/guilds/{}/threads/active", guild_id);
+            if let Ok(v) = self.request_json(Method::GET, &active_path, None).await {
+                if let Some(arr) = v.get("threads").and_then(|t| t.as_array()) {
+                    for item in arr {
+                        if let Ok(ch) = serde_json::from_value::<Channel>(item.clone()) {
+                            let matches_parent = match channel_id {
+                                Some(cid) if !cid.is_empty() => ch.parent_id.as_deref() == Some(cid),
+                                _ => true,
+                            };
+                            if matches_parent && seen.insert(ch.id.clone()) {
+                                out.push(ch);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(cid) = channel_id {
+            if !cid.is_empty() {
+                let arch_path = format!("/channels/{}/threads/archived/public?limit=25", cid);
+                if let Ok(v) = self.request_json(Method::GET, &arch_path, None).await {
+                    if let Some(arr) = v.get("threads").and_then(|t| t.as_array()) {
+                        for item in arr {
+                            if let Ok(ch) = serde_json::from_value::<Channel>(item.clone()) {
+                                if seen.insert(ch.id.clone()) {
+                                    out.push(ch);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(out)
+    }
+
+    pub async fn create_thread(
+        &self,
+        channel_id: &str,
+        name: &str,
+        message_id: Option<&str>,
+        initial_content: Option<&str>,
+    ) -> Result<Channel> {
+        let clean_name = name.trim();
+        let v = if let Some(mid) = message_id.filter(|s| !s.is_empty()) {
+            let path = format!("/channels/{}/messages/{}/threads", channel_id, mid);
+            self.request_json(Method::POST, &path, Some(json!({ "name": clean_name })))
+                .await?
+        } else if let Some(content) = initial_content.filter(|s| !s.trim().is_empty()) {
+            let path = format!("/channels/{}/threads", channel_id);
+            self.request_json(
+                Method::POST,
+                &path,
+                Some(json!({
+                    "name": clean_name,
+                    "message": { "content": content.trim() }
+                })),
+            )
+            .await?
+        } else {
+            let path = format!("/channels/{}/threads", channel_id);
+            self.request_json(
+                Method::POST,
+                &path,
+                Some(json!({ "name": clean_name, "type": 11 })),
+            )
+            .await?
+        };
+        Ok(serde_json::from_value(v)?)
+    }
+
+    pub async fn vote_poll(
+        &self,
+        channel_id: &str,
+        message_id: &str,
+        answer_ids: Vec<i32>,
+    ) -> Result<()> {
+        let path = format!(
+            "/channels/{}/polls/{}/answers/@me",
+            channel_id, message_id
+        );
+        let _ = self
+            .request_json(Method::PUT, &path, Some(json!({ "answer_ids": answer_ids })))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn forward_message(
+        &self,
+        target_channel_id: &str,
+        source_channel_id: &str,
+        source_message_id: &str,
+    ) -> Result<Message> {
+        let path = format!("/channels/{}/messages", target_channel_id);
+        let body = json!({
+            "message_reference": {
+                "type": 1,
+                "channel_id": source_channel_id,
+                "message_id": source_message_id
+            }
+        });
+        let v = self.request_json(Method::POST, &path, Some(body)).await?;
+        Ok(serde_json::from_value(v)?)
     }
 }
 

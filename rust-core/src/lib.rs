@@ -633,3 +633,98 @@ pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeManageRela
     };
     to_jstring(&env, &res)
 }
+
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeGetThreads(
+    mut env: JNIEnv,
+    _class: JClass,
+    guild_id: JString,
+    channel_id: JString,
+) -> jstring {
+    let gid = get_string(&mut env, guild_id);
+    let cid = get_string(&mut env, channel_id);
+    let cid_opt = if cid.is_empty() { None } else { Some(cid.as_str()) };
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.get_threads(&gid, cid_opt))
+            .and_then(|v| Ok(serde_json::to_value(v)?))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeCreateThread(
+    mut env: JNIEnv,
+    _class: JClass,
+    channel_id: JString,
+    name: JString,
+    message_id: JString,
+    initial_content: JString,
+) -> jstring {
+    let cid = get_string(&mut env, channel_id);
+    let tname = get_string(&mut env, name);
+    let mid = get_string(&mut env, message_id);
+    let content = get_string(&mut env, initial_content);
+    let mid_opt = if mid.is_empty() { None } else { Some(mid.as_str()) };
+    let content_opt = if content.is_empty() { None } else { Some(content.as_str()) };
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.create_thread(&cid, &tname, mid_opt, content_opt))
+            .and_then(|v| Ok(serde_json::to_value(v)?))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeVotePoll(
+    mut env: JNIEnv,
+    _class: JClass,
+    channel_id: JString,
+    message_id: JString,
+    answer_ids_csv: JString,
+) -> jstring {
+    let cid = get_string(&mut env, channel_id);
+    let mid = get_string(&mut env, message_id);
+    let csv = get_string(&mut env, answer_ids_csv);
+    let ids: Vec<i32> = csv
+        .split(',')
+        .filter_map(|s| s.trim().parse::<i32>().ok())
+        .collect();
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.vote_poll(&cid, &mid, ids))
+            .map(|_| ok_json(Value::Null))
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeForwardMessage(
+    mut env: JNIEnv,
+    _class: JClass,
+    target_channel_id: JString,
+    source_channel_id: JString,
+    source_message_id: JString,
+) -> jstring {
+    let tcid = get_string(&mut env, target_channel_id);
+    let scid = get_string(&mut env, source_channel_id);
+    let smid = get_string(&mut env, source_message_id);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.forward_message(&tcid, &scid, &smid))
+            .and_then(|v| Ok(serde_json::to_value(v)?))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}

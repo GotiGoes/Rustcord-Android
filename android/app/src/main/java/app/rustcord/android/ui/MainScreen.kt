@@ -63,6 +63,7 @@ fun MainScreen(
     var showFormatBar by remember { mutableStateOf(false) }
     var showComposerEmojiPicker by remember { mutableStateOf(false) }
     var reactionEmojiPickerTarget by remember { mutableStateOf<DiscordMessage?>(null) }
+    var threadTargetMessage by remember { mutableStateOf<DiscordMessage?>(null) }
     var selectedMessageForMenu by remember { mutableStateOf<DiscordMessage?>(null) }
     var messagePendingDelete by remember { mutableStateOf<DiscordMessage?>(null) }
     var lightboxImageUrl by remember { mutableStateOf<String?>(null) }
@@ -181,11 +182,17 @@ fun MainScreen(
                     onSelectGuild = { viewModel.selectGuild(it) },
                     onToggleCategory = { viewModel.toggleCategoryCollapse(it) },
                     onSelectChannel = { ch ->
-                        if (ch.isVoice) {
-                            pendingVoiceChannel = ch
-                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                        } else {
-                            viewModel.selectChannel(ch)
+                        when {
+                            ch.isVoice -> {
+                                pendingVoiceChannel = ch
+                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                            ch.isForum -> {
+                                viewModel.openThreadsSheet(ch)
+                            }
+                            else -> {
+                                viewModel.selectChannel(ch)
+                            }
                         }
                         scope.launch { drawerState.close() }
                     },
@@ -206,19 +213,33 @@ fun MainScreen(
                     },
                     onJumpFavorite = { fav ->
                         scope.launch { drawerState.close() }
-                        if (fav.isVoice) {
-                            val voiceCh = state.guildChannels[fav.guildId]
-                                ?.firstOrNull { it.id == fav.channelId }
-                                ?: DiscordChannel(
-                                    id = fav.channelId,
-                                    guildId = fav.guildId,
-                                    name = fav.name,
-                                    type = 2
-                                )
-                            pendingVoiceChannel = voiceCh
-                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                        } else {
-                            viewModel.jumpToChannelById(fav.channelId, fav.guildId)
+                        when {
+                            fav.isVoice -> {
+                                val voiceCh = state.guildChannels[fav.guildId]
+                                    ?.firstOrNull { it.id == fav.channelId }
+                                    ?: DiscordChannel(
+                                        id = fav.channelId,
+                                        guildId = fav.guildId,
+                                        name = fav.name,
+                                        type = 2
+                                    )
+                                pendingVoiceChannel = voiceCh
+                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                            fav.isForum -> {
+                                val forumCh = state.guildChannels[fav.guildId]
+                                    ?.firstOrNull { it.id == fav.channelId }
+                                    ?: DiscordChannel(
+                                        id = fav.channelId,
+                                        guildId = fav.guildId,
+                                        name = fav.name,
+                                        type = 15
+                                    )
+                                viewModel.openThreadsSheet(forumCh)
+                            }
+                            else -> {
+                                viewModel.jumpToChannelById(fav.channelId, fav.guildId)
+                            }
                         }
                     },
                     onToggleFavorite = { ch -> viewModel.toggleFavoriteChannel(ch) },
@@ -297,6 +318,11 @@ fun MainScreen(
                             }
                         }
                         if (state.selectedGuildId != null) {
+                            state.selectedChannel?.takeIf { !it.isThread }?.let { ch ->
+                                IconButton(onClick = { viewModel.openThreadsSheet(ch) }) {
+                                    Icon(Icons.Rounded.DynamicFeed, contentDescription = "Threads")
+                                }
+                            }
                             IconButton(onClick = { viewModel.openSearchSheet() }) {
                                 Icon(Icons.Rounded.Search, contentDescription = "Search server")
                             }
@@ -398,6 +424,9 @@ fun MainScreen(
                                 onLongPressMessage = { selectedMessageForMenu = it },
                                 onToggleReaction = { msg, reaction ->
                                     viewModel.toggleReaction(msg, reaction.apiKey, reaction.me)
+                                },
+                                onVotePoll = { msg, answerId, alreadyVoted ->
+                                    viewModel.votePoll(msg, answerId, alreadyVoted)
                                 },
                                 onImageClick = { lightboxImageUrl = it },
                                 onVideoClick = { url, name -> activeVideo = url to name },
@@ -932,6 +961,22 @@ fun MainScreen(
                 }
                 val isBookmarked = state.bookmarkedMessages.any { it.messageId == msg.id }
                 SheetActionRow(
+                    Icons.Rounded.Shortcut,
+                    "Forward Message"
+                ) {
+                    viewModel.openForwardSheet(msg)
+                    selectedMessageForMenu = null
+                }
+                if (state.selectedGuildId != null && state.selectedChannel?.isThread != true) {
+                    SheetActionRow(
+                        Icons.Rounded.DynamicFeed,
+                        "Start Thread"
+                    ) {
+                        threadTargetMessage = msg
+                        selectedMessageForMenu = null
+                    }
+                }
+                SheetActionRow(
                     if (isBookmarked) Icons.Rounded.BookmarkRemove else Icons.Rounded.BookmarkAdd,
                     if (isBookmarked) "Remove Bookmark" else "Bookmark Message"
                 ) {
@@ -1041,9 +1086,37 @@ fun MainScreen(
                     FilledIconButton(
                         onClick = { viewModel.searchMessages(searchQuery) },
                         enabled = searchQuery.isNotBlank() && !state.isSearching,
-                        colors = IconButtonDefaults.filledIconButtonColors(containerColor = RustCordColors.Blurple)
+                        colors = IconButtonDefaults.filledIconButtonColors(containerColor = LocalRustCordPalette.current.blurple)
                     ) {
                         Icon(Icons.Rounded.Search, contentDescription = "Run search", tint = Color.White)
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                val filterChips = remember(state.selectedChannel?.id, state.currentUser?.id) {
+                    buildList {
+                        add("has:image" to "has:image")
+                        add("has:file" to "has:file")
+                        add("has:link" to "has:link")
+                        add("has:video" to "has:video")
+                        add("pinned" to "pinned:true")
+                        state.selectedChannel?.id?.let { cid -> add("in:this channel" to "in:$cid") }
+                        state.currentUser?.id?.let { uid -> add("from:me" to "from:$uid") }
+                    }
+                }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(filterChips) { (label, token) ->
+                        val active = searchQuery.contains(token, ignoreCase = true)
+                        FilterChip(
+                            selected = active,
+                            onClick = {
+                                searchQuery = if (active) {
+                                    searchQuery.replace(token, "", ignoreCase = true).replace(Regex("\\s+"), " ").trim()
+                                } else {
+                                    (searchQuery.trim() + " " + token).trim()
+                                }
+                            },
+                            label = { Text(label, fontSize = 11.5.sp) }
+                        )
                     }
                 }
                 Spacer(Modifier.height(12.dp))
@@ -1205,6 +1278,7 @@ fun MainScreen(
                 pendingVoiceChannel = voiceCh
                 micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
             },
+            onOpenForumChannel = { forumCh -> viewModel.openThreadsSheet(forumCh) },
             onSelectGuild = { gid ->
                 viewModel.selectGuild(gid)
                 scope.launch { drawerState.open() }
@@ -1234,6 +1308,61 @@ fun MainScreen(
             onRemoveAccount = { uid -> viewModel.removeSavedAccount(uid) },
             onAddAccountToken = { tok -> viewModel.login(tok) }
         )
+    }
+
+    if (state.showThreadsSheet && state.threadsParentChannel != null) {
+        ThreadsAndForumSheet(
+            state = state,
+            onDismiss = { viewModel.closeThreadsSheet() },
+            onOpenThread = { thread -> viewModel.selectChannel(thread) },
+            onCreateThread = { parent, name, content ->
+                viewModel.createThread(parent, name, initialContent = content)
+            }
+        )
+    }
+
+    if (state.forwardingMessage != null) {
+        ForwardMessageSheet(
+            state = state,
+            onDismiss = { viewModel.closeForwardSheet() },
+            onSelectTarget = { targetCid -> viewModel.forwardMessageTo(targetCid) }
+        )
+    }
+
+    threadTargetMessage?.let { tMsg ->
+        val parentCh = state.selectedChannel
+        if (parentCh != null) {
+            var threadName by remember(tMsg.id) { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = { threadTargetMessage = null },
+                containerColor = LocalRustCordPalette.current.sidebarBg,
+                title = { Text("Start Thread", color = LocalRustCordPalette.current.textPrimary, fontWeight = FontWeight.Bold) },
+                text = {
+                    OutlinedTextField(
+                        value = threadName,
+                        onValueChange = { threadName = it },
+                        placeholder = { Text("Thread name...", color = LocalRustCordPalette.current.textMuted) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            if (threadName.isNotBlank()) {
+                                viewModel.createThread(parentCh, threadName, messageId = tMsg.id)
+                                threadTargetMessage = null
+                            }
+                        },
+                        enabled = threadName.isNotBlank(),
+                        colors = ButtonDefaults.buttonColors(containerColor = LocalRustCordPalette.current.blurple)
+                    ) { Text("Create") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { threadTargetMessage = null }) { Text("Cancel") }
+                }
+            )
+        }
     }
 
     if (showComposerEmojiPicker && state.selectedChannel != null) {
@@ -1505,6 +1634,7 @@ private fun DiscordDrawerContent(
                                         imageVector = when {
                                             fav.isDm -> Icons.Rounded.AlternateEmail
                                             fav.isVoice -> Icons.Rounded.VolumeUp
+                                            fav.isForum -> Icons.Rounded.Forum
                                             else -> Icons.Rounded.Tag
                                         },
                                         contentDescription = null,
@@ -1569,7 +1699,7 @@ private fun DiscordDrawerContent(
                                         .clip(RoundedCornerShape(6.dp))
                                         .background(if (selected) LocalRustCordPalette.current.inputBg else Color.Transparent)
                                         .combinedClickable(
-                                            enabled = ch.isTextLike || ch.isVoice,
+                                            enabled = ch.isTextLike || ch.isVoice || ch.isForum,
                                             onClick = { onSelectChannel(ch) },
                                             onLongClick = { onToggleFavorite(ch) }
                                         )
@@ -1581,6 +1711,7 @@ private fun DiscordDrawerContent(
                                         Icon(
                                             imageVector = when {
                                                 ch.isVoice -> Icons.Rounded.VolumeUp
+                                                ch.isForum -> Icons.Rounded.Forum
                                                 ch.type == 5 -> Icons.Rounded.Campaign
                                                 else -> Icons.Rounded.Tag
                                             },
@@ -1790,6 +1921,7 @@ private fun MessageFeed(
     onLoadOlder: () -> Unit,
     onLongPressMessage: (DiscordMessage) -> Unit,
     onToggleReaction: (DiscordMessage, DiscordReaction) -> Unit,
+    onVotePoll: (DiscordMessage, Int, Boolean) -> Unit,
     onImageClick: (String) -> Unit,
     onVideoClick: (String, String) -> Unit,
     onUserClick: (DiscordUser) -> Unit
@@ -1909,6 +2041,7 @@ private fun MessageFeed(
                 showMediaPreviews = showMediaPreviews,
                 onLongPress = { onLongPressMessage(msg) },
                 onToggleReaction = { onToggleReaction(msg, it) },
+                onVotePoll = { aid, voted -> onVotePoll(msg, aid, voted) },
                 onImageClick = onImageClick,
                 onVideoClick = onVideoClick,
                 onUserClick = onUserClick
@@ -1969,6 +2102,7 @@ private fun MessageRow(
     showMediaPreviews: Boolean,
     onLongPress: () -> Unit,
     onToggleReaction: (DiscordReaction) -> Unit,
+    onVotePoll: (Int, Boolean) -> Unit,
     onImageClick: (String) -> Unit,
     onVideoClick: (String, String) -> Unit,
     onUserClick: (DiscordUser) -> Unit
@@ -2101,6 +2235,25 @@ private fun MessageRow(
                         color = LocalRustCordPalette.current.textPrimary,
                         fontSize = (14.5f * fontScale).sp,
                         lineHeight = (20f * fontScale).sp
+                    )
+                }
+
+                message.forwardedSnapshot?.let { snap ->
+                    ForwardedMessageCard(
+                        snapshot = snap,
+                        use24Hour = use24HourTime,
+                        onImageClick = onImageClick
+                    )
+                }
+
+                if (message.stickers.isNotEmpty()) {
+                    StickerRow(message.stickers)
+                }
+
+                message.poll?.let { poll ->
+                    PollCard(
+                        poll = poll,
+                        onVote = onVotePoll
                     )
                 }
 

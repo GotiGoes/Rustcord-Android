@@ -68,6 +68,11 @@ data class RustCordUiState(
     val showAccountSwitcher: Boolean = false,
     val rememberLastChannel: Boolean = true,
     val friendStatusBanner: String? = null,
+    val showThreadsSheet: Boolean = false,
+    val threadsParentChannel: DiscordChannel? = null,
+    val activeThreads: List<DiscordChannel> = emptyList(),
+    val isLoadingThreads: Boolean = false,
+    val forwardingMessage: DiscordMessage? = null,
     val typingUsers: Map<String, Long> = emptyMap(),
     val compactMode: Boolean = false,
     val themeMode: String = "dark",
@@ -883,7 +888,8 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                 guildId = gid,
                 name = channel.displayName,
                 isDm = isDm,
-                isVoice = channel.isVoice
+                isVoice = channel.isVoice,
+                isForum = channel.isForum
             )
             (listOf(entry) + cur.favoriteChannels).take(50)
         }
@@ -922,6 +928,123 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
     fun setRememberLastChannel(enabled: Boolean) {
         storage.setRememberLastChannel(enabled)
         _state.update { it.copy(rememberLastChannel = enabled) }
+    }
+
+    fun openThreadsSheet(parentChannel: DiscordChannel) {
+        val gid = parentChannel.guildId ?: _state.value.selectedGuildId ?: ""
+        _state.update {
+            it.copy(
+                showThreadsSheet = true,
+                threadsParentChannel = parentChannel,
+                activeThreads = emptyList(),
+                isLoadingThreads = true
+            )
+        }
+        viewModelScope.launch {
+            RustCordBridge.getThreads(gid, parentChannel.id)
+                .onSuccess { threads ->
+                    _state.update { it.copy(activeThreads = threads, isLoadingThreads = false) }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(isLoadingThreads = false, errorMessage = err.message ?: "Failed to load threads") }
+                }
+        }
+    }
+
+    fun closeThreadsSheet() {
+        _state.update { it.copy(showThreadsSheet = false) }
+    }
+
+    fun createThread(
+        parentChannel: DiscordChannel,
+        name: String,
+        messageId: String = "",
+        initialContent: String = ""
+    ) {
+        val cleanName = name.trim()
+        if (cleanName.isBlank()) return
+        viewModelScope.launch {
+            RustCordBridge.createThread(parentChannel.id, cleanName, messageId, initialContent)
+                .onSuccess { thread ->
+                    _state.update { s ->
+                        s.copy(
+                            activeThreads = listOf(thread) + s.activeThreads.filterNot { it.id == thread.id },
+                            showThreadsSheet = false
+                        )
+                    }
+                    selectChannel(thread)
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(errorMessage = err.message ?: "Could not create thread") }
+                }
+        }
+    }
+
+    fun votePoll(message: DiscordMessage, answerId: Int, currentlyVoted: Boolean) {
+        val poll = message.poll ?: return
+        if (poll.isFinalized) return
+        val add = !currentlyVoted
+        val nextSelectedIds = buildList {
+            poll.answers.forEach { a ->
+                when {
+                    a.id == answerId -> if (add) add(a.id)
+                    a.meVoted && (!add || poll.allowMultiselect) -> add(a.id)
+                }
+            }
+        }
+        fun updatePollInList(list: List<DiscordMessage>): List<DiscordMessage> = list.map { m ->
+            if (m.id != message.id || m.poll == null) return@map m
+            val nextAnswers = m.poll.answers.map { a ->
+                when {
+                    a.id == answerId -> a.copy(
+                        count = if (add) a.count + 1 else (a.count - 1).coerceAtLeast(0),
+                        meVoted = add
+                    )
+                    add && !m.poll.allowMultiselect && a.meVoted -> a.copy(
+                        count = (a.count - 1).coerceAtLeast(0),
+                        meVoted = false
+                    )
+                    else -> a
+                }
+            }
+            m.copy(poll = m.poll.copy(answers = nextAnswers))
+        }
+        _state.update { cur ->
+            val updated = updatePollInList(cur.messages)
+            messageCache[message.channelId] = updated
+            cur.copy(messages = updated)
+        }
+        viewModelScope.launch {
+            RustCordBridge.votePoll(message.channelId, message.id, nextSelectedIds)
+                .onFailure { err ->
+                    _state.update { it.copy(errorMessage = err.message ?: "Failed to submit poll vote") }
+                    refetchChannelSilently(message.channelId)
+                }
+        }
+    }
+
+    fun openForwardSheet(message: DiscordMessage) {
+        _state.update { it.copy(forwardingMessage = message) }
+    }
+
+    fun closeForwardSheet() {
+        _state.update { it.copy(forwardingMessage = null) }
+    }
+
+    fun forwardMessageTo(targetChannelId: String) {
+        val msg = _state.value.forwardingMessage ?: return
+        _state.update { it.copy(forwardingMessage = null) }
+        viewModelScope.launch {
+            RustCordBridge.forwardMessage(targetChannelId, msg.channelId, msg.id)
+                .onSuccess {
+                    if (targetChannelId == _state.value.selectedChannel?.id) {
+                        refetchChannelSilently(targetChannelId)
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(errorMessage = err.message ?: "Failed to forward message") }
+                }
+        }
     }
 
     fun onComposerTextChanged(text: String) {
