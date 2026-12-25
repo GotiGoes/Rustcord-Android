@@ -425,6 +425,46 @@ impl DiscordHttp {
         let _ = self.request_json(Method::POST, &path, Some(json!({}))).await?;
         Ok(())
     }
+
+    pub async fn get_relationships(&self) -> Result<Value> {
+        self.request_json(Method::GET, "/users/@me/relationships", None).await
+    }
+
+    pub async fn send_friend_request(&self, username: &str) -> Result<()> {
+        let trimmed = username.trim();
+        let body = if let Some((name, disc)) = trimmed.split_once('#') {
+            let disc_num: Option<u32> = disc.trim().parse().ok();
+            if let Some(d) = disc_num {
+                json!({ "username": name.trim(), "discriminator": d })
+            } else {
+                json!({ "username": trimmed, "discriminator": Value::Null })
+            }
+        } else {
+            json!({ "username": trimmed, "discriminator": Value::Null })
+        };
+        let _ = self
+            .request_json(Method::POST, "/users/@me/relationships", Some(body))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn manage_relationship(&self, user_id: &str, action: &str) -> Result<()> {
+        let path = format!("/users/@me/relationships/{}", user_id);
+        match action {
+            "accept" => {
+                let _ = self.request_json(Method::PUT, &path, Some(json!({}))).await?;
+            }
+            "block" => {
+                let _ = self
+                    .request_json(Method::PUT, &path, Some(json!({ "type": 2 })))
+                    .await?;
+            }
+            _ => {
+                let _ = self.request_json(Method::DELETE, &path, None).await?;
+            }
+        }
+        Ok(())
+    }
 }
 
 fn url_encode(input: &str) -> String {

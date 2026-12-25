@@ -1,5 +1,7 @@
 package app.rustcord.android
 
+import android.util.Log
+
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -43,6 +45,9 @@ object RustCordBridge {
     @JvmStatic private external fun nativeTogglePin(channelId: String, messageId: String, pin: Boolean): String
     @JvmStatic private external fun nativeSendVoiceOpus(opus: ByteArray)
     @JvmStatic private external fun nativePollVoiceAudio(): ByteArray
+    @JvmStatic private external fun nativeGetRelationships(): String
+    @JvmStatic private external fun nativeSendFriendRequest(username: String): String
+    @JvmStatic private external fun nativeManageRelationship(userId: String, action: String): String
 
     private fun unwrapObject(raw: String): Result<JSONObject> = runCatching {
         val obj = JSONObject(raw)
@@ -77,7 +82,10 @@ object RustCordBridge {
     }
 
     suspend fun pollEvents(): JSONArray = withContext(Dispatchers.IO) {
-        runCatching { JSONArray(nativePollEvents()) }.getOrElse { JSONArray() }
+        runCatching { JSONArray(nativePollEvents()) }.getOrElse { err ->
+            Log.w("RustCordBridge", "Failed to parse gateway events JSON", err)
+            JSONArray()
+        }
     }
 
     suspend fun getGuilds(): Result<List<DiscordGuild>> = withContext(Dispatchers.IO) {
@@ -181,4 +189,16 @@ object RustCordBridge {
     }
 
     fun pollVoiceAudio(): ByteArray = nativePollVoiceAudio()
+
+    suspend fun getRelationships(): Result<List<DiscordRelationship>> = withContext(Dispatchers.IO) {
+        unwrapArray(nativeGetRelationships()).map { DiscordParsers.parseRelationships(it) }
+    }
+
+    suspend fun sendFriendRequest(username: String): Result<Unit> = withContext(Dispatchers.IO) {
+        unwrapUnit(nativeSendFriendRequest(username))
+    }
+
+    suspend fun manageRelationship(userId: String, action: String): Result<Unit> = withContext(Dispatchers.IO) {
+        unwrapUnit(nativeManageRelationship(userId, action))
+    }
 }

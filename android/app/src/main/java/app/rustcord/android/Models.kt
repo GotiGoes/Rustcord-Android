@@ -42,11 +42,11 @@ data class DiscordGuild(
 data class DiscordChannel(
     val id: String,
     val type: Int,
-    val guildId: String?,
-    val name: String?,
-    val topic: String?,
-    val position: Int,
-    val parentId: String?,
+    val guildId: String? = null,
+    val name: String? = null,
+    val topic: String? = null,
+    val position: Int = 0,
+    val parentId: String? = null,
     val recipients: List<DiscordUser> = emptyList()
 ) {
     val isCategory: Boolean get() = type == 4
@@ -291,6 +291,18 @@ object DiscordParsers {
 
     fun parseMessages(arr: JSONArray): List<DiscordMessage> =
         (0 until arr.length()).map { parseMessage(arr.getJSONObject(it)) }
+
+    fun parseRelationships(arr: JSONArray): List<DiscordRelationship> =
+        (0 until arr.length()).mapNotNull { idx ->
+            val obj = arr.optJSONObject(idx) ?: return@mapNotNull null
+            val userObj = obj.optJSONObject("user") ?: return@mapNotNull null
+            DiscordRelationship(
+                id = obj.optString("id", userObj.optString("id")),
+                type = obj.optInt("type", 0),
+                nickname = obj.optString("nickname").takeIf { it.isNotBlank() && it != "null" },
+                user = parseUser(userObj)
+            )
+        }
 }
 
 data class BookmarkedMessage(
@@ -313,4 +325,32 @@ data class InboxMention(
     val authorAvatarUrl: String?,
     val content: String,
     val timestamp: String
+)
+
+data class DiscordRelationship(
+    val id: String,
+    val type: Int,
+    val nickname: String?,
+    val user: DiscordUser
+) {
+    val isFriend: Boolean get() = type == 1
+    val isBlocked: Boolean get() = type == 2
+    val isIncoming: Boolean get() = type == 3
+    val isOutgoing: Boolean get() = type == 4
+}
+
+data class FavoriteChannel(
+    val channelId: String,
+    val guildId: String?,
+    val name: String,
+    val isDm: Boolean,
+    val isVoice: Boolean
+)
+
+data class SavedAccount(
+    val userId: String,
+    val username: String,
+    val displayName: String,
+    val avatarUrl: String?,
+    val token: String
 )

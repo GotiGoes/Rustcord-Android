@@ -404,6 +404,14 @@ fun SettingsScreen(
                     checked = state.confirmBeforeDelete,
                     onCheckedChange = { viewModel.setConfirmBeforeDelete(it) }
                 )
+                HorizontalDivider(color = palette.divider)
+                SettingsToggleRow(
+                    icon = Icons.Rounded.History,
+                    title = "Remember Last Channel",
+                    subtitle = "Reopen your last visited server & channel on launch",
+                    checked = state.rememberLastChannel,
+                    onCheckedChange = { viewModel.setRememberLastChannel(it) }
+                )
             }
 
             // Voice, Video & Sounds Section
@@ -517,6 +525,16 @@ fun SettingsScreen(
                     title = "Reset Settings to Defaults",
                     subtitle = "Restore theme, chat, and voice preferences",
                     onClick = { showResetConfirm = true }
+                )
+                HorizontalDivider(color = palette.divider)
+                SettingsActionRow(
+                    icon = Icons.Rounded.SwitchAccount,
+                    title = "Switch or Add Account",
+                    subtitle = "${state.savedAccounts.size.coerceAtLeast(1)} saved account(s) in encrypted storage",
+                    onClick = {
+                        viewModel.openAccountSwitcher()
+                        onBack()
+                    }
                 )
                 HorizontalDivider(color = palette.divider)
                 SettingsActionRow(

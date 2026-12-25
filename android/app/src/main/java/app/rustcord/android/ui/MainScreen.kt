@@ -196,6 +196,37 @@ fun MainScreen(
                     onToggleVoiceMute = { viewModel.toggleVoiceMute() },
                     onToggleVoiceDeaf = { viewModel.toggleVoiceDeaf() },
                     onLeaveVoice = { viewModel.leaveVoiceChannel() },
+                    onOpenQuickSwitcher = {
+                        scope.launch { drawerState.close() }
+                        viewModel.openQuickSwitcher()
+                    },
+                    onOpenFriends = {
+                        scope.launch { drawerState.close() }
+                        viewModel.openFriendsSheet()
+                    },
+                    onJumpFavorite = { fav ->
+                        scope.launch { drawerState.close() }
+                        if (fav.isVoice) {
+                            val voiceCh = state.guildChannels[fav.guildId]
+                                ?.firstOrNull { it.id == fav.channelId }
+                                ?: DiscordChannel(
+                                    id = fav.channelId,
+                                    guildId = fav.guildId,
+                                    name = fav.name,
+                                    type = 2
+                                )
+                            pendingVoiceChannel = voiceCh
+                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        } else {
+                            viewModel.jumpToChannelById(fav.channelId, fav.guildId)
+                        }
+                    },
+                    onToggleFavorite = { ch -> viewModel.toggleFavoriteChannel(ch) },
+                    onRemoveFavorite = { cid -> viewModel.removeFavoriteChannel(cid) },
+                    onOpenAccountSwitcher = {
+                        scope.launch { drawerState.close() }
+                        viewModel.openAccountSwitcher()
+                    },
                     onOpenSettings = {
                         scope.launch { drawerState.close() }
                         onOpenSettings()
@@ -248,6 +279,9 @@ fun MainScreen(
                         }
                     },
                     actions = {
+                        IconButton(onClick = { viewModel.openQuickSwitcher() }) {
+                            Icon(Icons.Rounded.ManageSearch, contentDescription = "Quick Switcher")
+                        }
                         IconButton(onClick = { viewModel.openInboxSheet() }) {
                             Box {
                                 Icon(Icons.Rounded.Inbox, contentDescription = "Inbox")
@@ -1162,6 +1196,46 @@ fun MainScreen(
         )
     }
 
+    if (state.showQuickSwitcher) {
+        QuickSwitcherSheet(
+            state = state,
+            onDismiss = { viewModel.closeQuickSwitcher() },
+            onJumpToChannel = { cid, gid -> viewModel.jumpToChannelById(cid, gid) },
+            onJoinVoiceChannel = { voiceCh ->
+                pendingVoiceChannel = voiceCh
+                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            },
+            onSelectGuild = { gid ->
+                viewModel.selectGuild(gid)
+                scope.launch { drawerState.open() }
+            },
+            onOpenDmWithUser = { user -> viewModel.startDmWithUser(user) }
+        )
+    }
+
+    if (state.showFriendsSheet) {
+        FriendsSheet(
+            state = state,
+            onDismiss = { viewModel.closeFriendsSheet() },
+            onRefresh = { viewModel.refreshRelationships() },
+            onSendFriendRequest = { uname -> viewModel.sendFriendRequest(uname) },
+            onAcceptRequest = { uid -> viewModel.acceptFriendRequest(uid) },
+            onRemoveRelationship = { uid -> viewModel.removeRelationship(uid) },
+            onBlockUser = { uid -> viewModel.blockUser(uid) },
+            onMessageUser = { user -> viewModel.startDmWithUser(user) }
+        )
+    }
+
+    if (state.showAccountSwitcher) {
+        AccountSwitcherSheet(
+            state = state,
+            onDismiss = { viewModel.closeAccountSwitcher() },
+            onSwitchAccount = { acct -> viewModel.switchAccount(acct) },
+            onRemoveAccount = { uid -> viewModel.removeSavedAccount(uid) },
+            onAddAccountToken = { tok -> viewModel.login(tok) }
+        )
+    }
+
     if (showComposerEmojiPicker && state.selectedChannel != null) {
         EmojiPickerSheet(
             title = "Insert Emoji",
@@ -1199,6 +1273,7 @@ fun MainScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DiscordDrawerContent(
     state: RustCordUiState,
@@ -1210,6 +1285,12 @@ private fun DiscordDrawerContent(
     onToggleVoiceMute: () -> Unit,
     onToggleVoiceDeaf: () -> Unit,
     onLeaveVoice: () -> Unit,
+    onOpenQuickSwitcher: () -> Unit,
+    onOpenFriends: () -> Unit,
+    onJumpFavorite: (FavoriteChannel) -> Unit,
+    onToggleFavorite: (DiscordChannel) -> Unit,
+    onRemoveFavorite: (String) -> Unit,
+    onOpenAccountSwitcher: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     Column(modifier = Modifier.fillMaxSize().systemBarsPadding()) {
@@ -1280,8 +1361,37 @@ private fun DiscordDrawerContent(
                     fontSize = 16.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
                 )
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = LocalRustCordPalette.current.inputBg,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .clickable(onClick = onOpenQuickSwitcher)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Search,
+                            contentDescription = null,
+                            tint = RustCordColors.TextMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "Quick Switcher...",
+                            color = RustCordColors.TextMuted,
+                            fontSize = 12.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
                 HorizontalDivider(color = LocalRustCordPalette.current.divider)
 
                 if (state.loadingGuildId != null && state.loadingGuildId == state.selectedGuildId) {
@@ -1301,11 +1411,126 @@ private fun DiscordDrawerContent(
                         }
                     }
 
+                    val favIds = remember(state.favoriteChannels) { state.favoriteChannels.map { it.channelId }.toSet() }
+                    val pendingFriendsCount = remember(state.relationships) { state.relationships.count { it.isIncoming } }
+
                     LazyColumn(
                         contentPadding = PaddingValues(vertical = 8.dp, horizontal = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
+                        if (state.selectedGuildId == null) {
+                            item(key = "friends_entry") {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = LocalRustCordPalette.current.elevatedBg,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(bottom = 6.dp)
+                                        .clickable(onClick = onOpenFriends)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.People,
+                                            contentDescription = "Friends",
+                                            tint = LocalRustCordPalette.current.blurple,
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        Text(
+                                            "Friends",
+                                            color = RustCordColors.TextPrimary,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 14.sp,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (pendingFriendsCount > 0) {
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = RustCordColors.Dnd
+                                            ) {
+                                                Text(
+                                                    "$pendingFriendsCount",
+                                                    color = Color.White,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (state.favoriteChannels.isNotEmpty()) {
+                            item(key = "favorites_header") {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(start = 6.dp, top = 4.dp, bottom = 4.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Star,
+                                        contentDescription = null,
+                                        tint = Color(0xFFF0B232),
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        "FAVORITES",
+                                        color = RustCordColors.TextMuted,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                            items(state.favoriteChannels, key = { "fav_${it.channelId}" }) { fav ->
+                                val isSel = state.selectedChannel?.id == fav.channelId
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(if (isSel) LocalRustCordPalette.current.inputBg else Color.Transparent)
+                                        .combinedClickable(
+                                            onClick = { onJumpFavorite(fav) },
+                                            onLongClick = { onRemoveFavorite(fav.channelId) }
+                                        )
+                                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = when {
+                                            fav.isDm -> Icons.Rounded.AlternateEmail
+                                            fav.isVoice -> Icons.Rounded.VolumeUp
+                                            else -> Icons.Rounded.Tag
+                                        },
+                                        contentDescription = null,
+                                        tint = Color(0xFFF0B232),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = fav.name,
+                                        color = if (isSel) RustCordColors.TextPrimary else RustCordColors.TextSecondary,
+                                        fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal,
+                                        fontSize = 13.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                            item(key = "favorites_divider") {
+                                HorizontalDivider(
+                                    color = LocalRustCordPalette.current.divider,
+                                    modifier = Modifier.padding(vertical = 6.dp)
+                                )
+                            }
+                        }
+
                         items(visibleChannels, key = { it.id }) { ch ->
                             if (ch.isCategory) {
                                 val collapsed = ch.id in state.collapsedCategoryIds
@@ -1343,7 +1568,11 @@ private fun DiscordDrawerContent(
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(6.dp))
                                         .background(if (selected) LocalRustCordPalette.current.inputBg else Color.Transparent)
-                                        .clickable(enabled = ch.isTextLike || ch.isVoice) { onSelectChannel(ch) }
+                                        .combinedClickable(
+                                            enabled = ch.isTextLike || ch.isVoice,
+                                            onClick = { onSelectChannel(ch) },
+                                            onLongClick = { onToggleFavorite(ch) }
+                                        )
                                         .padding(horizontal = 10.dp, vertical = 8.dp)
                                 ) {
                                     if (isDm) {
@@ -1374,6 +1603,14 @@ private fun DiscordDrawerContent(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
+                                    if (ch.id in favIds) {
+                                        Icon(
+                                            Icons.Rounded.Star,
+                                            contentDescription = "Favorite",
+                                            tint = Color(0xFFF0B232),
+                                            modifier = Modifier.size(14.dp).padding(end = 2.dp)
+                                        )
+                                    }
                                     val voiceCount = state.voiceParticipants[ch.id]?.size ?: 0
                                     if (ch.isVoice && voiceCount > 0) {
                                         Surface(
@@ -1492,6 +1729,9 @@ private fun DiscordDrawerContent(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+                IconButton(onClick = onOpenAccountSwitcher) {
+                    Icon(Icons.Rounded.SwitchAccount, contentDescription = "Switch Account", tint = RustCordColors.TextSecondary)
                 }
                 IconButton(onClick = onOpenSettings) {
                     Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = RustCordColors.TextSecondary)

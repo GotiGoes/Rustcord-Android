@@ -316,7 +316,10 @@ pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeSendAttach
     let mime = get_string(&mut env, mime_type);
     let reply = get_string(&mut env, reply_to_id);
     let reply_opt = if reply.is_empty() { None } else { Some(reply.as_str()) };
-    let raw_bytes = env.convert_byte_array(&bytes).unwrap_or_default();
+    let raw_bytes = match env.convert_byte_array(&bytes) {
+        Ok(b) => b,
+        Err(e) => return to_jstring(&env, &err_json(format!("Failed to read attachment bytes: {}", e))),
+    };
 
     let res = match current_http() {
         Ok(h) => runtime()
@@ -577,4 +580,56 @@ pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativePollVoiceA
     env.byte_array_from_slice(&packed)
         .map(|arr| arr.into_raw())
         .unwrap_or(std::ptr::null_mut())
+}
+
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeGetRelationships(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.get_relationships())
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeSendFriendRequest(
+    mut env: JNIEnv,
+    _class: JClass,
+    username: JString,
+) -> jstring {
+    let uname = get_string(&mut env, username);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.send_friend_request(&uname))
+            .map(|_| ok_json(Value::Null))
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeManageRelationship(
+    mut env: JNIEnv,
+    _class: JClass,
+    user_id: JString,
+    action: JString,
+) -> jstring {
+    let uid = get_string(&mut env, user_id);
+    let act = get_string(&mut env, action);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.manage_relationship(&uid, &act))
+            .map(|_| ok_json(Value::Null))
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
 }

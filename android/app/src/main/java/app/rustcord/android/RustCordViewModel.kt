@@ -1,6 +1,7 @@
 package app.rustcord.android
 
 import android.app.Application
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
@@ -58,6 +59,15 @@ data class RustCordUiState(
     val mentionsInbox: List<InboxMention> = emptyList(),
     val bookmarkedMessages: List<BookmarkedMessage> = emptyList(),
     val recentEmojis: List<String> = emptyList(),
+    val favoriteChannels: List<FavoriteChannel> = emptyList(),
+    val relationships: List<DiscordRelationship> = emptyList(),
+    val isLoadingRelationships: Boolean = false,
+    val showFriendsSheet: Boolean = false,
+    val showQuickSwitcher: Boolean = false,
+    val savedAccounts: List<SavedAccount> = emptyList(),
+    val showAccountSwitcher: Boolean = false,
+    val rememberLastChannel: Boolean = true,
+    val friendStatusBanner: String? = null,
     val typingUsers: Map<String, Long> = emptyMap(),
     val compactMode: Boolean = false,
     val themeMode: String = "dark",
@@ -124,13 +134,23 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
             voiceBitrateKbps = storage.getVoiceBitrateKbps(),
             autoMuteOnVoiceJoin = storage.isAutoMuteOnVoiceJoin(),
             bookmarkedMessages = storage.loadBookmarks(),
-            recentEmojis = storage.loadRecentEmojis()
+            recentEmojis = storage.loadRecentEmojis(),
+            favoriteChannels = storage.loadFavoriteChannels(),
+            savedAccounts = storage.loadSavedAccounts(),
+            rememberLastChannel = storage.isRememberLastChannel()
         )
     )
     val state: StateFlow<RustCordUiState> = _state.asStateFlow()
 
     // Instant in-memory message cache per channelId so switching channels is 0ms
     private val messageCache = mutableMapOf<String, List<DiscordMessage>>()
+    private val userCache = mutableMapOf<String, DiscordUser>()
+
+    private fun rememberUser(user: DiscordUser?) {
+        if (user != null && user.id.isNotBlank()) {
+            userCache[user.id] = user
+        }
+    }
     private var pollJob: Job? = null
     private var channelLoadJob: Job? = null
     private var olderMessagesJob: Job? = null
@@ -159,7 +179,10 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         voiceBitrateKbps = storage.getVoiceBitrateKbps(),
         autoMuteOnVoiceJoin = storage.isAutoMuteOnVoiceJoin(),
         bookmarkedMessages = storage.loadBookmarks(),
-        recentEmojis = storage.loadRecentEmojis()
+        recentEmojis = storage.loadRecentEmojis(),
+        favoriteChannels = storage.loadFavoriteChannels(),
+        savedAccounts = storage.loadSavedAccounts(),
+        rememberLastChannel = storage.isRememberLastChannel()
     )
 
     init {
@@ -203,6 +226,8 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         lastTypingSentMs = 0L
         voiceAudioEngine.stop()
         messageCache.clear()
+        userCache.clear()
+        RustCordBridge.disconnect()
 
         viewModelScope.launch {
             _state.value = freshUiState(hasSavedToken = storage.loadToken() != null).copy(
@@ -216,13 +241,29 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
             RustCordBridge.connect(token, locale, timezone)
                 .onSuccess { user ->
                     storage.saveToken(token)
+                    val updatedAccounts = storage.upsertSavedAccount(
+                        SavedAccount(
+                            userId = user.id,
+                            username = user.username,
+                            displayName = user.displayName,
+                            avatarUrl = user.avatarUrl,
+                            token = token
+                        )
+                    )
+                    rememberUser(user)
+                    val storageWarn = if (!storage.isSecureStorageAvailable) {
+                        "Encrypted storage is unavailable on this device; your session will stay in memory until restart."
+                    } else null
                     _state.update {
                         it.copy(
                             isLoggedIn = true,
-                            hasSavedToken = true,
+                            hasSavedToken = storage.isSecureStorageAvailable,
                             isConnecting = false,
                             currentUser = user,
-                            errorMessage = null
+                            savedAccounts = updatedAccounts,
+                            favoriteChannels = storage.loadFavoriteChannels(user.id),
+                            showAccountSwitcher = false,
+                            errorMessage = storageWarn
                         )
                     }
                     startGatewayPolling()
@@ -251,6 +292,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         lastTypingSentMs = 0L
         voiceAudioEngine.stop()
         messageCache.clear()
+        userCache.clear()
         RustCordBridge.disconnect()
         storage.clearToken()
         _state.value = freshUiState(hasSavedToken = false)
@@ -258,24 +300,48 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
 
     private fun loadInitialData() {
         viewModelScope.launch {
-            val (guildsRes, dmsRes) = coroutineScope {
+            val (guildsRes, dmsRes, relsRes) = coroutineScope {
                 val g = async { RustCordBridge.getGuilds() }
                 val d = async { RustCordBridge.getDmChannels() }
-                g.await() to d.await()
+                val r = async { RustCordBridge.getRelationships() }
+                Triple(g.await(), d.await(), r.await())
             }
 
             val guilds = guildsRes.getOrElse { emptyList() }
             val dms = dmsRes.getOrElse { emptyList() }
+            val rels = relsRes.getOrElse { emptyList() }
+            dms.forEach { dm -> dm.recipients.forEach { rememberUser(it) } }
+            rels.forEach { rememberUser(it.user) }
 
             _state.update {
                 it.copy(
                     guilds = guilds,
                     dmChannels = dms,
+                    relationships = rels,
                     errorMessage = guildsRes.exceptionOrNull()?.message ?: dmsRes.exceptionOrNull()?.message
                 )
             }
 
             if (_state.value.selectedChannel == null) {
+                val curUserId = _state.value.currentUser?.id
+                val remembered = if (_state.value.rememberLastChannel && curUserId != null) {
+                    storage.loadLastChannel(curUserId)
+                } else null
+
+                if (remembered != null) {
+                    val (lastGuildId, lastChannelId) = remembered
+                    if (lastGuildId == null) {
+                        val dmMatch = dms.firstOrNull { it.id == lastChannelId }
+                        if (dmMatch != null) {
+                            selectChannel(dmMatch)
+                            return@launch
+                        }
+                    } else if (guilds.any { it.id == lastGuildId }) {
+                        jumpToChannelById(lastChannelId, lastGuildId, fallbackToFirstText = true)
+                        return@launch
+                    }
+                }
+
                 if (dms.isNotEmpty()) {
                     selectChannel(dms.first())
                 } else if (guilds.isNotEmpty()) {
@@ -338,6 +404,11 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
 
     fun selectChannel(channel: DiscordChannel) {
         if (!channel.isTextLike) return
+        val curUser = _state.value.currentUser
+        if (_state.value.rememberLastChannel && curUser != null) {
+            val gid = if (channel.type == 1 || channel.type == 3) null else (channel.guildId ?: _state.value.selectedGuildId)
+            storage.saveLastChannel(curUser.id, gid, channel.id)
+        }
         channelLoadJob?.cancel()
         olderMessagesJob?.cancel()
         val cached = messageCache[channel.id]
@@ -362,6 +433,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                     existing.forEach { byId[it.id] = it }
                     msgs.forEach { byId[it.id] = it }
                     val merged = byId.values.sortedBy { it.id.toLongOrNull() ?: 0L }.takeLast(150)
+                    merged.forEach { rememberUser(it.author) }
                     messageCache[channel.id] = merged
                     _state.update { s ->
                         if (s.selectedChannel?.id == channel.id) {
@@ -659,7 +731,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         _state.update { it.copy(recentEmojis = next) }
     }
 
-    fun jumpToChannelById(channelId: String, guildId: String? = null) {
+    fun jumpToChannelById(channelId: String, guildId: String? = null, fallbackToFirstText: Boolean = false) {
         val cur = _state.value
         val dm = cur.dmChannels.firstOrNull { it.id == channelId }
         if (dm != null) {
@@ -687,17 +759,169 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                                 loadingGuildId = if (s.loadingGuildId == guildId) null else s.loadingGuildId
                             )
                         }
-                        val target = fetched.firstOrNull { it.id == channelId }
-                            ?: fetched.firstOrNull { it.isTextLike }
-                        if (target != null) selectChannel(target)
+                        val exact = fetched.firstOrNull { it.id == channelId }
+                        if (exact != null) {
+                            selectChannel(exact)
+                        } else if (fallbackToFirstText) {
+                            fetched.firstOrNull { it.isTextLike }?.let { selectChannel(it) }
+                        } else {
+                            _state.update { it.copy(errorMessage = "Channel is no longer available or you lack access.") }
+                        }
                     }
-                    .onFailure {
+                    .onFailure { err ->
                         _state.update { s ->
-                            s.copy(loadingGuildId = if (s.loadingGuildId == guildId) null else s.loadingGuildId)
+                            s.copy(
+                                loadingGuildId = if (s.loadingGuildId == guildId) null else s.loadingGuildId,
+                                errorMessage = err.message ?: "Failed to load server channels."
+                            )
                         }
                     }
             }
+        } else if (!fallbackToFirstText) {
+            _state.update { it.copy(errorMessage = "Could not locate that channel.") }
         }
+    }
+
+    fun openQuickSwitcher() {
+        _state.update { it.copy(showQuickSwitcher = true) }
+    }
+
+    fun closeQuickSwitcher() {
+        _state.update { it.copy(showQuickSwitcher = false) }
+    }
+
+    fun openFriendsSheet() {
+        _state.update { it.copy(showFriendsSheet = true, friendStatusBanner = null) }
+        refreshRelationships()
+    }
+
+    fun closeFriendsSheet() {
+        _state.update { it.copy(showFriendsSheet = false, friendStatusBanner = null) }
+    }
+
+    fun refreshRelationships() {
+        _state.update { it.copy(isLoadingRelationships = true) }
+        viewModelScope.launch {
+            RustCordBridge.getRelationships()
+                .onSuccess { list ->
+                    _state.update { it.copy(relationships = list, isLoadingRelationships = false) }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(isLoadingRelationships = false, friendStatusBanner = err.message ?: "Failed to load friends") }
+                }
+        }
+    }
+
+    fun sendFriendRequest(username: String) {
+        val clean = username.trim()
+        if (clean.isBlank()) return
+        viewModelScope.launch {
+            RustCordBridge.sendFriendRequest(clean)
+                .onSuccess {
+                    _state.update { it.copy(friendStatusBanner = "Friend request sent to $clean") }
+                    refreshRelationships()
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(friendStatusBanner = err.message ?: "Could not send friend request") }
+                }
+        }
+    }
+
+    fun acceptFriendRequest(userId: String) {
+        viewModelScope.launch {
+            RustCordBridge.manageRelationship(userId, "accept")
+                .onSuccess {
+                    _state.update { it.copy(friendStatusBanner = "Friend request accepted") }
+                    refreshRelationships()
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(friendStatusBanner = err.message ?: "Failed to accept request") }
+                }
+        }
+    }
+
+    fun removeRelationship(userId: String) {
+        viewModelScope.launch {
+            RustCordBridge.manageRelationship(userId, "remove")
+                .onSuccess {
+                    _state.update { s ->
+                        s.copy(
+                            relationships = s.relationships.filterNot { it.id == userId || it.user.id == userId },
+                            friendStatusBanner = "Updated"
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(friendStatusBanner = err.message ?: "Failed to update relationship") }
+                }
+        }
+    }
+
+    fun blockUser(userId: String) {
+        viewModelScope.launch {
+            RustCordBridge.manageRelationship(userId, "block")
+                .onSuccess {
+                    _state.update { it.copy(friendStatusBanner = "User blocked") }
+                    refreshRelationships()
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(friendStatusBanner = err.message ?: "Failed to block user") }
+                }
+        }
+    }
+
+    fun toggleFavoriteChannel(channel: DiscordChannel) {
+        val cur = _state.value
+        val exists = cur.favoriteChannels.any { it.channelId == channel.id }
+        val next = if (exists) {
+            cur.favoriteChannels.filterNot { it.channelId == channel.id }
+        } else {
+            val isDm = channel.type == 1 || channel.type == 3
+            val gid = if (isDm) null else (channel.guildId ?: cur.selectedGuildId)
+            val entry = FavoriteChannel(
+                channelId = channel.id,
+                guildId = gid,
+                name = channel.displayName,
+                isDm = isDm,
+                isVoice = channel.isVoice
+            )
+            (listOf(entry) + cur.favoriteChannels).take(50)
+        }
+        storage.saveFavoriteChannels(next, _state.value.currentUser?.id)
+        _state.update { it.copy(favoriteChannels = next) }
+    }
+
+    fun removeFavoriteChannel(channelId: String) {
+        val next = _state.value.favoriteChannels.filterNot { it.channelId == channelId }
+        storage.saveFavoriteChannels(next, _state.value.currentUser?.id)
+        _state.update { it.copy(favoriteChannels = next) }
+    }
+
+    fun openAccountSwitcher() {
+        _state.update { it.copy(showAccountSwitcher = true, savedAccounts = storage.loadSavedAccounts()) }
+    }
+
+    fun closeAccountSwitcher() {
+        _state.update { it.copy(showAccountSwitcher = false) }
+    }
+
+    fun switchAccount(account: SavedAccount) {
+        if (account.userId == _state.value.currentUser?.id) {
+            _state.update { it.copy(showAccountSwitcher = false) }
+            return
+        }
+        _state.update { it.copy(showAccountSwitcher = false) }
+        login(account.token)
+    }
+
+    fun removeSavedAccount(userId: String) {
+        val updated = storage.removeSavedAccount(userId)
+        _state.update { it.copy(savedAccounts = updated) }
+    }
+
+    fun setRememberLastChannel(enabled: Boolean) {
+        storage.setRememberLastChannel(enabled)
+        _state.update { it.copy(rememberLastChannel = enabled) }
     }
 
     fun onComposerTextChanged(text: String) {
@@ -961,6 +1185,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
 
     fun clearCache() {
         messageCache.clear()
+        userCache.clear()
         refreshChannel()
     }
 
@@ -976,10 +1201,14 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                 val events = RustCordBridge.pollEvents()
                 if (events.length() > 0) {
                     for (i in 0 until events.length()) {
-                        val ev = events.getJSONObject(i)
-                        val kind = ev.optString("kind")
-                        val payload = ev.optJSONObject("payload") ?: continue
-                        handleGatewayEvent(kind, payload)
+                        runCatching {
+                            val ev = events.optJSONObject(i) ?: return@runCatching
+                            val kind = ev.optString("kind")
+                            val payload = ev.optJSONObject("payload") ?: return@runCatching
+                            handleGatewayEvent(kind, payload)
+                        }.onFailure { err ->
+                            Log.w("RustCordViewModel", "Error handling gateway event #$i", err)
+                        }
                     }
                 }
                 val now = System.currentTimeMillis()
@@ -1024,6 +1253,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
             }
             "MESSAGE_CREATE" -> {
                 val msg = DiscordParsers.parseMessage(payload)
+                rememberUser(msg.author)
                 val curState = _state.value
                 val myId = curState.currentUser?.id
                 val isDm = !payload.has("guild_id") || payload.isNull("guild_id") ||
@@ -1171,7 +1401,10 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                 val selfMute = payload.optBoolean("self_mute", false) || payload.optBoolean("mute", false)
                 val selfDeaf = payload.optBoolean("self_deaf", false) || payload.optBoolean("deaf", false)
                 val memberUser = payload.optJSONObject("member")?.optJSONObject("user")?.let { DiscordParsers.parseUser(it) }
-                val knownUser = memberUser ?: if (uid == _state.value.currentUser?.id) _state.value.currentUser else null
+                rememberUser(memberUser)
+                val knownUser = memberUser
+                    ?: (if (uid == _state.value.currentUser?.id) _state.value.currentUser else null)
+                    ?: userCache[uid]
 
                 _state.update { cur ->
                     val nextMap = cur.voiceParticipants.mapValues { (_, list) ->
@@ -1223,8 +1456,12 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                 val cid = payload.optString("channel_id")
                 val uid = payload.optString("user_id")
                 if (_state.value.selectedChannel?.id == cid && uid != _state.value.currentUser?.id) {
-                    val memberUser = payload.optJSONObject("member")?.optJSONObject("user")
-                    val name = memberUser?.let { DiscordParsers.parseUser(it).displayName } ?: "Someone"
+                    val memberUser = payload.optJSONObject("member")?.optJSONObject("user")?.let { DiscordParsers.parseUser(it) }
+                    rememberUser(memberUser)
+                    val resolved = memberUser
+                        ?: userCache[uid]
+                        ?: _state.value.selectedChannel?.recipients?.firstOrNull { it.id == uid }
+                    val name = resolved?.displayName ?: "Someone"
                     _state.update { cur ->
                         cur.copy(typingUsers = cur.typingUsers + (name to System.currentTimeMillis()))
                     }
@@ -1240,28 +1477,34 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                 val isAdd = kind == "MESSAGE_REACTION_ADD"
                 val isMe = uid == _state.value.currentUser?.id
 
+                fun applyReaction(src: List<DiscordMessage>): List<DiscordMessage> = src.map { m ->
+                    if (m.id != mid) return@map m
+                    val idx = m.reactions.indexOfFirst { it.emojiName == emName && it.emojiId == emId }
+                    val list = m.reactions.toMutableList()
+                    if (isAdd) {
+                        if (idx >= 0) {
+                            val old = list[idx]
+                            list[idx] = old.copy(count = old.count + 1, me = old.me || isMe)
+                        } else {
+                            list.add(DiscordReaction(emName, emId, 1, isMe))
+                        }
+                    } else if (idx >= 0) {
+                        val old = list[idx]
+                        if (old.count <= 1) list.removeAt(idx)
+                        else list[idx] = old.copy(count = old.count - 1, me = if (isMe) false else old.me)
+                    }
+                    m.copy(reactions = list)
+                }
+
                 if (_state.value.selectedChannel?.id == cid) {
                     _state.update { cur ->
-                        val updated = cur.messages.map { m ->
-                            if (m.id != mid) return@map m
-                            val idx = m.reactions.indexOfFirst { it.emojiName == emName && it.emojiId == emId }
-                            val list = m.reactions.toMutableList()
-                            if (isAdd) {
-                                if (idx >= 0) {
-                                    val old = list[idx]
-                                    list[idx] = old.copy(count = old.count + 1, me = old.me || isMe)
-                                } else {
-                                    list.add(DiscordReaction(emName, emId, 1, isMe))
-                                }
-                            } else if (idx >= 0) {
-                                val old = list[idx]
-                                if (old.count <= 1) list.removeAt(idx)
-                                else list[idx] = old.copy(count = old.count - 1, me = if (isMe) false else old.me)
-                            }
-                            m.copy(reactions = list)
-                        }
+                        val updated = applyReaction(cur.messages)
                         messageCache[cid] = updated
                         cur.copy(messages = updated)
+                    }
+                } else {
+                    messageCache[cid]?.let { cached ->
+                        messageCache[cid] = applyReaction(cached)
                     }
                 }
             }

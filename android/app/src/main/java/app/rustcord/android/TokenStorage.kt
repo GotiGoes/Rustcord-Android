@@ -8,24 +8,41 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 
 class TokenStorage(context: Context) {
-    private val securePrefs: SharedPreferences? = runCatching {
-        val masterKey = MasterKey.Builder(context)
-            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-            .build()
-        EncryptedSharedPreferences.create(
-            context,
-            "rustcord_secure_prefs",
-            masterKey,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-        )
-    }.getOrNull()
+    private val securePrefs: SharedPreferences? = createSecurePrefs(context)
+
+    val isSecureStorageAvailable: Boolean
+        get() = securePrefs != null
+
+    private fun createSecurePrefs(context: Context): SharedPreferences? {
+        fun build(): SharedPreferences {
+            val masterKey = MasterKey.Builder(context)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
+            return EncryptedSharedPreferences.create(
+                context,
+                "rustcord_secure_prefs",
+                masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
+        }
+        return runCatching { build() }.getOrElse {
+            // Recover once from corrupted Keystore / backup-restored encrypted prefs
+            runCatching {
+                context.deleteSharedPreferences("rustcord_secure_prefs")
+                build()
+            }.getOrNull()
+        }
+    }
 
     private val settingsPrefs: SharedPreferences =
         context.getSharedPreferences("rustcord_settings_prefs", Context.MODE_PRIVATE)
 
     @Volatile
     private var inMemoryToken: String? = null
+
+    @Volatile
+    private var inMemoryAccounts: List<SavedAccount> = emptyList()
 
     fun saveToken(token: String) {
         inMemoryToken = token
@@ -187,15 +204,121 @@ class TokenStorage(context: Context) {
         settingsPrefs.edit().putString("recent_emojis", list.distinct().take(18).joinToString(",")).apply()
     }
 
+    fun isRememberLastChannel(): Boolean = settingsPrefs.getBoolean("remember_last_channel", true)
+    fun setRememberLastChannel(enabled: Boolean) {
+        settingsPrefs.edit().putBoolean("remember_last_channel", enabled).apply()
+    }
+
+    fun saveLastChannel(userId: String, guildId: String?, channelId: String) {
+        settingsPrefs.edit()
+            .putString("last_guild_$userId", guildId ?: "")
+            .putString("last_channel_$userId", channelId)
+            .apply()
+    }
+
+    fun loadLastChannel(userId: String): Pair<String?, String>? {
+        val cid = settingsPrefs.getString("last_channel_$userId", null)?.takeIf { it.isNotBlank() }
+            ?: return null
+        val gid = settingsPrefs.getString("last_guild_$userId", null)?.takeIf { it.isNotBlank() }
+        return gid to cid
+    }
+
+    fun loadFavoriteChannels(userId: String? = null): List<FavoriteChannel> {
+        val key = if (!userId.isNullOrBlank()) "favorite_channels_$userId" else "favorite_channels_json"
+        val raw = settingsPrefs.getString(key, null)
+            ?: settingsPrefs.getString("favorite_channels_json", null)
+            ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val cid = o.optString("channelId").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                FavoriteChannel(
+                    channelId = cid,
+                    guildId = o.optString("guildId").takeIf { it.isNotBlank() },
+                    name = o.optString("name", "channel"),
+                    isDm = o.optBoolean("isDm", false),
+                    isVoice = o.optBoolean("isVoice", false)
+                )
+            }
+        }.getOrElse { emptyList() }
+    }
+
+    fun saveFavoriteChannels(list: List<FavoriteChannel>, userId: String? = null) {
+        val arr = JSONArray()
+        list.take(50).forEach { f ->
+            arr.put(
+                JSONObject().apply {
+                    put("channelId", f.channelId)
+                    put("guildId", f.guildId ?: "")
+                    put("name", f.name)
+                    put("isDm", f.isDm)
+                    put("isVoice", f.isVoice)
+                }
+            )
+        }
+        val key = if (!userId.isNullOrBlank()) "favorite_channels_$userId" else "favorite_channels_json"
+        settingsPrefs.edit().putString(key, arr.toString()).apply()
+    }
+
+    fun loadSavedAccounts(): List<SavedAccount> {
+        val raw = securePrefs?.getString("saved_accounts_json", null)
+            ?: return inMemoryAccounts
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val uid = o.optString("userId").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val tok = o.optString("token").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                SavedAccount(
+                    userId = uid,
+                    username = o.optString("username"),
+                    displayName = o.optString("displayName", o.optString("username")),
+                    avatarUrl = o.optString("avatarUrl").takeIf { it.isNotBlank() },
+                    token = tok
+                )
+            }
+        }.getOrElse { emptyList() }
+    }
+
+    fun upsertSavedAccount(account: SavedAccount): List<SavedAccount> {
+        val updated = (listOf(account) + loadSavedAccounts().filterNot { it.userId == account.userId }).take(10)
+        saveSavedAccounts(updated)
+        return updated
+    }
+
+    fun removeSavedAccount(userId: String): List<SavedAccount> {
+        val updated = loadSavedAccounts().filterNot { it.userId == userId }
+        saveSavedAccounts(updated)
+        return updated
+    }
+
+    private fun saveSavedAccounts(list: List<SavedAccount>) {
+        inMemoryAccounts = list
+        val arr = JSONArray()
+        list.forEach { a ->
+            arr.put(
+                JSONObject().apply {
+                    put("userId", a.userId)
+                    put("username", a.username)
+                    put("displayName", a.displayName)
+                    put("avatarUrl", a.avatarUrl ?: "")
+                    put("token", a.token)
+                }
+            )
+        }
+        securePrefs?.edit()?.putString("saved_accounts_json", arr.toString())?.apply()
+    }
+
     fun resetSettings() {
         val savedBookmarks = settingsPrefs.getString("bookmarks_json", null)
         val savedEmojis = settingsPrefs.getString("recent_emojis", null)
+        val savedFavs = settingsPrefs.getString("favorite_channels_json", null)
         settingsPrefs.edit().clear().apply()
-        if (savedBookmarks != null || savedEmojis != null) {
-            settingsPrefs.edit().apply {
-                if (savedBookmarks != null) putString("bookmarks_json", savedBookmarks)
-                if (savedEmojis != null) putString("recent_emojis", savedEmojis)
-            }.apply()
-        }
+        settingsPrefs.edit().apply {
+            if (savedBookmarks != null) putString("bookmarks_json", savedBookmarks)
+            if (savedEmojis != null) putString("recent_emojis", savedEmojis)
+            if (savedFavs != null) putString("favorite_channels_json", savedFavs)
+        }.apply()
     }
 }
