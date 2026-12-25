@@ -4,6 +4,8 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -24,14 +26,21 @@ data class RustCordUiState(
     val connectionStatus: ConnectionStatus = ConnectionStatus.DISCONNECTED,
     val currentUser: DiscordUser? = null,
     val presenceStatus: String = "online",
+    val customStatusText: String = "",
     val guilds: List<DiscordGuild> = emptyList(),
-    val selectedGuildId: String? = null, // null = Direct Messages
+    val selectedGuildId: String? = null,
     val dmChannels: List<DiscordChannel> = emptyList(),
     val guildChannels: Map<String, List<DiscordChannel>> = emptyMap(),
+    val loadingGuildId: String? = null,
+    val collapsedCategoryIds: Set<String> = emptySet(),
+    val unreadChannelIds: Set<String> = emptySet(),
     val selectedChannel: DiscordChannel? = null,
     val messages: List<DiscordMessage> = emptyList(),
     val pinnedMessages: List<DiscordMessage> = emptyList(),
     val showPinsSheet: Boolean = false,
+    val showSearchSheet: Boolean = false,
+    val searchResults: List<DiscordMessage> = emptyList(),
+    val isSearching: Boolean = false,
     val isLoadingMessages: Boolean = false,
     val isLoadingOlder: Boolean = false,
     val isSending: Boolean = false,
@@ -56,6 +65,8 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
     )
     val state: StateFlow<RustCordUiState> = _state.asStateFlow()
 
+    // Instant in-memory message cache per channelId so switching channels is 0ms
+    private val messageCache = mutableMapOf<String, List<DiscordMessage>>()
     private var pollJob: Job? = null
     private var lastTypingSentMs: Long = 0L
 
@@ -116,6 +127,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
     fun logout() {
         pollJob?.cancel()
         pollJob = null
+        messageCache.clear()
         RustCordBridge.disconnect()
         storage.clearToken()
         _state.value = RustCordUiState(compactMode = storage.isCompactMode())
@@ -123,8 +135,11 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
 
     private fun loadInitialData() {
         viewModelScope.launch {
-            val guildsRes = RustCordBridge.getGuilds()
-            val dmsRes = RustCordBridge.getDmChannels()
+            val (guildsRes, dmsRes) = coroutineScope {
+                val g = async { RustCordBridge.getGuilds() }
+                val d = async { RustCordBridge.getDmChannels() }
+                g.await() to d.await()
+            }
 
             val guilds = guildsRes.getOrElse { emptyList() }
             val dms = dmsRes.getOrElse { emptyList() }
@@ -156,15 +171,18 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
 
     fun selectGuild(guildId: String) {
         _state.update { it.copy(selectedGuildId = guildId) }
-        val cached = _state.value.guildChannels[guildId]
-        if (cached != null) {
+        if (_state.value.guildChannels.containsKey(guildId)) {
             return
         }
+        _state.update { it.copy(loadingGuildId = guildId) }
         viewModelScope.launch {
             RustCordBridge.getGuildChannels(guildId)
                 .onSuccess { channels ->
                     _state.update { s ->
-                        s.copy(guildChannels = s.guildChannels + (guildId to channels))
+                        s.copy(
+                            guildChannels = s.guildChannels + (guildId to channels),
+                            loadingGuildId = if (s.loadingGuildId == guildId) null else s.loadingGuildId
+                        )
                     }
                     val firstText = channels.firstOrNull { it.isTextLike }
                     if (_state.value.selectedChannel == null && firstText != null) {
@@ -172,18 +190,36 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
                 .onFailure { err ->
-                    _state.update { it.copy(errorMessage = err.message) }
+                    _state.update {
+                        it.copy(
+                            loadingGuildId = if (it.loadingGuildId == guildId) null else it.loadingGuildId,
+                            errorMessage = err.message
+                        )
+                    }
                 }
+        }
+    }
+
+    fun toggleCategoryCollapse(categoryId: String) {
+        _state.update { s ->
+            val next = if (categoryId in s.collapsedCategoryIds) {
+                s.collapsedCategoryIds - categoryId
+            } else {
+                s.collapsedCategoryIds + categoryId
+            }
+            s.copy(collapsedCategoryIds = next)
         }
     }
 
     fun selectChannel(channel: DiscordChannel) {
         if (!channel.isTextLike) return
+        val cached = messageCache[channel.id]
         _state.update {
             it.copy(
                 selectedChannel = channel,
-                messages = emptyList(),
-                isLoadingMessages = true,
+                messages = cached ?: emptyList(),
+                isLoadingMessages = cached == null,
+                unreadChannelIds = it.unreadChannelIds - channel.id,
                 replyingTo = null,
                 editingMessage = null,
                 typingUsers = emptyMap()
@@ -192,9 +228,15 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             RustCordBridge.getMessages(channel.id)
                 .onSuccess { msgs ->
+                    val existing = messageCache[channel.id].orEmpty()
+                    val byId = LinkedHashMap<String, DiscordMessage>()
+                    existing.forEach { byId[it.id] = it }
+                    msgs.forEach { byId[it.id] = it }
+                    val merged = byId.values.sortedBy { it.id.toLongOrNull() ?: 0L }.takeLast(150)
+                    messageCache[channel.id] = merged
                     _state.update { s ->
                         if (s.selectedChannel?.id == channel.id) {
-                            s.copy(messages = msgs, isLoadingMessages = false)
+                            s.copy(messages = merged, isLoadingMessages = false)
                         } else {
                             s
                         }
@@ -209,7 +251,9 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun refreshChannel() {
-        _state.value.selectedChannel?.let { selectChannel(it) }
+        val ch = _state.value.selectedChannel ?: return
+        messageCache.remove(ch.id)
+        selectChannel(ch)
     }
 
     fun loadOlderMessages() {
@@ -226,6 +270,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                         if (cur.selectedChannel?.id == ch.id) {
                             val existingIds = cur.messages.mapTo(HashSet()) { it.id }
                             val merged = older.filter { it.id !in existingIds } + cur.messages
+                            messageCache[ch.id] = merged
                             cur.copy(messages = merged, isLoadingOlder = false)
                         } else {
                             cur.copy(isLoadingOlder = false)
@@ -250,6 +295,26 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
 
     fun closePinnedMessages() {
         _state.update { it.copy(showPinsSheet = false) }
+    }
+
+    fun openSearchSheet() {
+        _state.update { it.copy(showSearchSheet = true, searchResults = emptyList(), isSearching = false) }
+    }
+
+    fun closeSearchSheet() {
+        _state.update { it.copy(showSearchSheet = false) }
+    }
+
+    fun searchMessages(query: String) {
+        val gid = _state.value.selectedGuildId ?: return
+        val q = query.trim()
+        if (q.isEmpty()) return
+        _state.update { it.copy(isSearching = true, searchResults = emptyList()) }
+        viewModelScope.launch {
+            RustCordBridge.searchMessages(gid, q)
+                .onSuccess { hits -> _state.update { it.copy(searchResults = hits, isSearching = false) } }
+                .onFailure { err -> _state.update { it.copy(isSearching = false, errorMessage = err.message) } }
+        }
     }
 
     fun startReply(message: DiscordMessage) {
@@ -298,6 +363,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                         } else {
                             cur.messages + msg
                         }
+                        messageCache[ch.id] = updated
                         cur.copy(
                             messages = updated,
                             isSending = false,
@@ -322,6 +388,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                 .onSuccess { msg ->
                     _state.update { cur ->
                         val updated = if (cur.messages.any { it.id == msg.id }) cur.messages else cur.messages + msg
+                        messageCache[ch.id] = updated
                         cur.copy(messages = updated, isSending = false)
                     }
                 }
@@ -336,7 +403,9 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
             RustCordBridge.deleteMessage(message.channelId, message.id)
                 .onSuccess {
                     _state.update { cur ->
-                        cur.copy(messages = cur.messages.filterNot { it.id == message.id })
+                        val updated = cur.messages.filterNot { it.id == message.id }
+                        messageCache[message.channelId] = updated
+                        cur.copy(messages = updated)
                     }
                 }
                 .onFailure { err ->
@@ -354,9 +423,9 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun setPresence(status: String) {
-        _state.update { it.copy(presenceStatus = status) }
-        RustCordBridge.updatePresence(status, "")
+    fun setPresence(status: String, customText: String = _state.value.customStatusText) {
+        _state.update { it.copy(presenceStatus = status, customStatusText = customText) }
+        RustCordBridge.updatePresence(status, customText)
     }
 
     fun setCompactMode(enabled: Boolean) {
@@ -377,14 +446,13 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                         handleGatewayEvent(kind, payload)
                     }
                 }
-                // Prune expired typing indicators (> 9 seconds old)
                 val now = System.currentTimeMillis()
                 if (_state.value.typingUsers.any { now - it.value > 9_000L }) {
                     _state.update { cur ->
                         cur.copy(typingUsers = cur.typingUsers.filterValues { now - it <= 9_000L })
                     }
                 }
-                delay(350L)
+                delay(150L)
             }
         }
     }
@@ -408,12 +476,24 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
             }
             "MESSAGE_CREATE" -> {
                 val msg = DiscordParsers.parseMessage(payload)
+                // Also update cached messages for background channels
+                messageCache[msg.channelId]?.let { existing ->
+                    if (existing.none { it.id == msg.id }) {
+                        messageCache[msg.channelId] = (existing + msg).takeLast(120)
+                    }
+                }
                 _state.update { cur ->
-                    if (cur.selectedChannel?.id == msg.channelId && cur.messages.none { it.id == msg.id }) {
-                        cur.copy(
-                            messages = cur.messages + msg,
-                            typingUsers = cur.typingUsers - msg.author.displayName
-                        )
+                    if (cur.selectedChannel?.id == msg.channelId) {
+                        if (cur.messages.none { it.id == msg.id }) {
+                            cur.copy(
+                                messages = cur.messages + msg,
+                                typingUsers = cur.typingUsers - msg.author.displayName
+                            )
+                        } else {
+                            cur
+                        }
+                    } else if (msg.author.id != cur.currentUser?.id) {
+                        cur.copy(unreadChannelIds = cur.unreadChannelIds + msg.channelId)
                     } else {
                         cur
                     }
@@ -422,22 +502,33 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
             "MESSAGE_UPDATE" -> {
                 val id = payload.optString("id")
                 val cid = payload.optString("channel_id")
-                if (_state.value.selectedChannel?.id == cid && payload.has("content")) {
+                if (payload.has("content")) {
                     val newContent = payload.optString("content")
                     val editedTs = if (!payload.isNull("edited_timestamp")) payload.optString("edited_timestamp") else null
-                    _state.update { cur ->
-                        cur.copy(
-                            messages = cur.messages.map { m ->
-                                if (m.id == id) m.copy(content = newContent, editedTimestamp = editedTs ?: m.editedTimestamp)
-                                else m
-                            }
-                        )
+                    messageCache[cid]?.let { existing ->
+                        messageCache[cid] = existing.map { m ->
+                            if (m.id == id) m.copy(content = newContent, editedTimestamp = editedTs ?: m.editedTimestamp)
+                            else m
+                        }
+                    }
+                    if (_state.value.selectedChannel?.id == cid) {
+                        _state.update { cur ->
+                            cur.copy(
+                                messages = cur.messages.map { m ->
+                                    if (m.id == id) m.copy(content = newContent, editedTimestamp = editedTs ?: m.editedTimestamp)
+                                    else m
+                                }
+                            )
+                        }
                     }
                 }
             }
             "MESSAGE_DELETE" -> {
                 val id = payload.optString("id")
                 val cid = payload.optString("channel_id")
+                messageCache[cid]?.let { existing ->
+                    messageCache[cid] = existing.filterNot { it.id == id }
+                }
                 if (_state.value.selectedChannel?.id == cid) {
                     _state.update { cur ->
                         cur.copy(messages = cur.messages.filterNot { it.id == id })
@@ -467,26 +558,26 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
 
                 if (_state.value.selectedChannel?.id == cid) {
                     _state.update { cur ->
-                        cur.copy(
-                            messages = cur.messages.map { m ->
-                                if (m.id != mid) return@map m
-                                val idx = m.reactions.indexOfFirst { it.emojiName == emName && it.emojiId == emId }
-                                val list = m.reactions.toMutableList()
-                                if (isAdd) {
-                                    if (idx >= 0) {
-                                        val old = list[idx]
-                                        list[idx] = old.copy(count = old.count + 1, me = old.me || isMe)
-                                    } else {
-                                        list.add(DiscordReaction(emName, emId, 1, isMe))
-                                    }
-                                } else if (idx >= 0) {
+                        val updated = cur.messages.map { m ->
+                            if (m.id != mid) return@map m
+                            val idx = m.reactions.indexOfFirst { it.emojiName == emName && it.emojiId == emId }
+                            val list = m.reactions.toMutableList()
+                            if (isAdd) {
+                                if (idx >= 0) {
                                     val old = list[idx]
-                                    if (old.count <= 1) list.removeAt(idx)
-                                    else list[idx] = old.copy(count = old.count - 1, me = if (isMe) false else old.me)
+                                    list[idx] = old.copy(count = old.count + 1, me = old.me || isMe)
+                                } else {
+                                    list.add(DiscordReaction(emName, emId, 1, isMe))
                                 }
-                                m.copy(reactions = list)
+                            } else if (idx >= 0) {
+                                val old = list[idx]
+                                if (old.count <= 1) list.removeAt(idx)
+                                else list[idx] = old.copy(count = old.count - 1, me = if (isMe) false else old.me)
                             }
-                        )
+                            m.copy(reactions = list)
+                        }
+                        messageCache[cid] = updated
+                        cur.copy(messages = updated)
                     }
                 }
             }

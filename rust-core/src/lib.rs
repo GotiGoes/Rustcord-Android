@@ -406,3 +406,23 @@ pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeUpdatePres
         }
     }
 }
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeSearchMessages(
+    mut env: JNIEnv,
+    _class: JClass,
+    guild_id: JString,
+    query: JString,
+) -> jstring {
+    let gid = get_string(&mut env, guild_id);
+    let q = get_string(&mut env, query);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.search_guild_messages(&gid, &q))
+            .and_then(|v| Ok(serde_json::to_value(v)?))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}

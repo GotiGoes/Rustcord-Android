@@ -33,6 +33,7 @@ object RustCordBridge {
     @JvmStatic private external fun nativeToggleReaction(channelId: String, messageId: String, emoji: String, add: Boolean): String
     @JvmStatic private external fun nativeTriggerTyping(channelId: String): String
     @JvmStatic private external fun nativeUpdatePresence(status: String, customText: String)
+    @JvmStatic private external fun nativeSearchMessages(guildId: String, query: String): String
 
     private fun unwrapObject(raw: String): Result<JSONObject> = runCatching {
         val obj = JSONObject(raw)
@@ -130,4 +131,9 @@ object RustCordBridge {
     fun updatePresence(status: String, customText: String = "") {
         nativeUpdatePresence(status, customText)
     }
+
+    suspend fun searchMessages(guildId: String, query: String): Result<List<DiscordMessage>> =
+        withContext(Dispatchers.IO) {
+            unwrapArray(nativeSearchMessages(guildId, query)).map { DiscordParsers.parseMessages(it) }
+        }
 }

@@ -139,9 +139,63 @@ impl DiscordHttp {
     pub async fn get_guild_channels(&self, guild_id: &str) -> Result<Vec<Channel>> {
         let path = format!("/guilds/{}/channels", guild_id);
         let v = self.request_json(Method::GET, &path, None).await?;
-        let mut channels: Vec<Channel> = serde_json::from_value(v)?;
-        channels.sort_by_key(|c| (c.kind == 4, c.position));
-        Ok(channels)
+        let raw: Vec<Channel> = serde_json::from_value(v)?;
+
+        // Separate categories (kind == 4) from regular channels
+        let mut categories: Vec<Channel> = raw.iter().filter(|c| c.kind == 4).cloned().collect();
+        categories.sort_by_key(|c| c.position);
+
+        let is_voice = |k: u8| k == 2 || k == 13;
+        let mut uncategorized: Vec<Channel> = raw
+            .iter()
+            .filter(|c| c.kind != 4 && c.parent_id.is_none())
+            .cloned()
+            .collect();
+        uncategorized.sort_by_key(|c| (is_voice(c.kind), c.position));
+
+        let mut ordered = Vec::with_capacity(raw.len());
+        ordered.extend(uncategorized);
+
+        for cat in categories {
+            let cat_id = cat.id.clone();
+            let mut children: Vec<Channel> = raw
+                .iter()
+                .filter(|c| c.kind != 4 && c.parent_id.as_deref() == Some(cat_id.as_str()))
+                .cloned()
+                .collect();
+            children.sort_by_key(|c| (is_voice(c.kind), c.position));
+            ordered.push(cat);
+            ordered.extend(children);
+        }
+
+        // Include any orphan channels whose parent_id wasn't in categories
+        let seen: std::collections::HashSet<String> = ordered.iter().map(|c| c.id.clone()).collect();
+        for ch in raw {
+            if !seen.contains(&ch.id) {
+                ordered.push(ch);
+            }
+        }
+
+        Ok(ordered)
+    }
+
+    pub async fn search_guild_messages(&self, guild_id: &str, query: &str) -> Result<Vec<Message>> {
+        let encoded = url_encode(query);
+        let path = format!("/guilds/{}/messages/search?content={}", guild_id, encoded);
+        let v = self.request_json(Method::GET, &path, None).await?;
+        let mut results = Vec::new();
+        if let Some(groups) = v.get("messages").and_then(|m| m.as_array()) {
+            for group in groups {
+                if let Some(arr) = group.as_array() {
+                    if let Some(hit) = arr.iter().find(|m| m.get("hit").and_then(|h| h.as_bool()).unwrap_or(false)).or_else(|| arr.first()) {
+                        if let Ok(msg) = serde_json::from_value::<Message>(hit.clone()) {
+                            results.push(msg);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(results)
     }
 
     pub async fn get_dm_channels(&self) -> Result<Vec<Channel>> {
