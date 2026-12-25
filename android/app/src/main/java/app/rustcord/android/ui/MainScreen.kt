@@ -18,6 +18,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -72,6 +74,7 @@ fun MainScreen(
     var reactionEmojiPickerTarget by remember { mutableStateOf<DiscordMessage?>(null) }
     var threadTargetMessage by remember { mutableStateOf<DiscordMessage?>(null) }
     var selectedMessageForMenu by remember { mutableStateOf<DiscordMessage?>(null) }
+    var rawJsonDialogMessage by remember { mutableStateOf<DiscordMessage?>(null) }
     var messagePendingDelete by remember { mutableStateOf<DiscordMessage?>(null) }
     var lightboxImageUrl by remember { mutableStateOf<String?>(null) }
     var activeVideo by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -340,8 +343,11 @@ fun MainScreen(
             }
         }
     ) {
+        val activePalette = LocalRustCordPalette.current
+        val chatBackdrop = activePalette.backdropBrush()
         Scaffold(
-            containerColor = LocalRustCordPalette.current.chatBg,
+            containerColor = if (chatBackdrop != null) Color.Transparent else activePalette.chatBg,
+            modifier = if (chatBackdrop != null) Modifier.background(chatBackdrop) else Modifier,
             topBar = {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(
@@ -602,6 +608,10 @@ fun MainScreen(
                                 highlightMentions = state.highlightMentions,
                                 showEmbeds = state.showEmbeds,
                                 showMediaPreviews = state.showMediaPreviews,
+                                roleColorMode = state.roleColorMode,
+                                enabledPlugins = state.enabledPlugins,
+                                deletedMessageIds = state.deletedMessageIds,
+                                editedOriginals = state.editedOriginals,
                                 isLoadingOlder = state.isLoadingOlder,
                                 onLoadOlder = { viewModel.loadOlderMessages() },
                                 onLongPressMessage = { selectedMessageForMenu = it },
@@ -1168,6 +1178,34 @@ fun MainScreen(
                                 },
                                 trailingIcon = {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (RencordRegistry.CHARACTER_COUNTER in state.enabledPlugins && composerText.isNotEmpty()) {
+                                            val len = composerText.length
+                                            val counterColor = when {
+                                                len >= 1900 -> LocalRustCordPalette.current.dnd
+                                                len >= 1600 -> LocalRustCordPalette.current.idle
+                                                else -> LocalRustCordPalette.current.textMuted
+                                            }
+                                            Text(
+                                                text = "$len",
+                                                color = counterColor,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(end = 4.dp)
+                                            )
+                                        }
+                                        if (RencordRegistry.SILENT_MESSAGE_TOGGLE in state.enabledPlugins) {
+                                            IconButton(
+                                                onClick = { viewModel.toggleSilentNextMessage() },
+                                                modifier = Modifier.size(32.dp)
+                                            ) {
+                                                Icon(
+                                                    if (state.silentNextMessage) Icons.Rounded.NotificationsOff else Icons.Rounded.NotificationsNone,
+                                                    contentDescription = "Silent message",
+                                                    tint = if (state.silentNextMessage) LocalRustCordPalette.current.blurple else LocalRustCordPalette.current.textMuted,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
                                         IconButton(
                                             onClick = {
                                                 showFormatBar = !showFormatBar
@@ -1342,6 +1380,24 @@ fun MainScreen(
                     val guildSeg = state.selectedChannel?.guildId ?: "@me"
                     clipboard.setText(AnnotatedString("https://discord.com/channels/$guildSeg/${msg.channelId}/${msg.id}"))
                     selectedMessageForMenu = null
+                }
+                if (RencordRegistry.COPY_MESSAGE_QUOTE in state.enabledPlugins && msg.content.isNotBlank()) {
+                    SheetActionRow(Icons.Rounded.FormatQuote, "Copy as Quote") {
+                        clipboard.setText(AnnotatedString(RencordEngine.formatQuote(msg)))
+                        selectedMessageForMenu = null
+                    }
+                }
+                if (RencordRegistry.COPY_MESSAGE_TIMESTAMP in state.enabledPlugins) {
+                    SheetActionRow(Icons.Rounded.Schedule, "Copy Discord Timestamp") {
+                        clipboard.setText(AnnotatedString(RencordEngine.formatDiscordTimestamp(msg.id)))
+                        selectedMessageForMenu = null
+                    }
+                }
+                if (RencordRegistry.VIEW_RAW in state.enabledPlugins || state.developerMode) {
+                    SheetActionRow(Icons.Rounded.Code, "View Raw JSON") {
+                        rawJsonDialogMessage = msg
+                        selectedMessageForMenu = null
+                    }
                 }
                 if (state.developerMode) {
                     SheetActionRow(Icons.Rounded.Tag, "Copy Message ID") {
@@ -1578,6 +1634,41 @@ fun MainScreen(
             onDismiss = { showMediaGallery = false },
             onOpenImage = { lightboxImageUrl = it },
             onOpenVideo = { url, name -> activeVideo = url to name }
+        )
+    }
+
+    rawJsonDialogMessage?.let { rawMsg ->
+        val rawJson = remember(rawMsg.id, rawMsg.content, rawMsg.editedTimestamp) {
+            RencordEngine.formatRawJson(rawMsg)
+        }
+        AlertDialog(
+            onDismissRequest = { rawJsonDialogMessage = null },
+            containerColor = LocalRustCordPalette.current.sidebarBg,
+            title = { Text("Raw Message JSON", color = LocalRustCordPalette.current.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                    Text(
+                        rawJson,
+                        color = LocalRustCordPalette.current.textSecondary,
+                        fontSize = 11.sp,
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(rawJson))
+                        rawJsonDialogMessage = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = LocalRustCordPalette.current.blurple)
+                ) { Text("Copy JSON") }
+            },
+            dismissButton = {
+                TextButton(onClick = { rawJsonDialogMessage = null }) {
+                    Text("Close", color = LocalRustCordPalette.current.textSecondary)
+                }
+            }
         )
     }
 
@@ -2348,6 +2439,10 @@ private fun MessageFeed(
     highlightMentions: Boolean,
     showEmbeds: Boolean,
     showMediaPreviews: Boolean,
+    roleColorMode: String = "name",
+    enabledPlugins: Set<String> = emptySet(),
+    deletedMessageIds: Set<String> = emptySet(),
+    editedOriginals: Map<String, String> = emptyMap(),
     isLoadingOlder: Boolean,
     onLoadOlder: () -> Unit,
     onLongPressMessage: (DiscordMessage) -> Unit,
@@ -2478,6 +2573,10 @@ private fun MessageFeed(
                 highlightMentions = highlightMentions,
                 showEmbeds = showEmbeds,
                 showMediaPreviews = showMediaPreviews,
+                roleColorMode = roleColorMode,
+                enabledPlugins = enabledPlugins,
+                isDeletedLogged = msg.id in deletedMessageIds,
+                editedOriginalText = editedOriginals[msg.id],
                 onLongPress = { onLongPressMessage(msg) },
                 onToggleReaction = { onToggleReaction(msg, it) },
                 onVotePoll = { aid, voted -> onVotePoll(msg, aid, voted) },
@@ -2540,6 +2639,10 @@ private fun MessageRow(
     highlightMentions: Boolean,
     showEmbeds: Boolean,
     showMediaPreviews: Boolean,
+    roleColorMode: String = "name",
+    enabledPlugins: Set<String> = emptySet(),
+    isDeletedLogged: Boolean = false,
+    editedOriginalText: String? = null,
     onLongPress: () -> Unit,
     onToggleReaction: (DiscordReaction) -> Unit,
     onVotePoll: (Int, Boolean) -> Unit,
@@ -2563,8 +2666,16 @@ private fun MessageRow(
         modifier = Modifier
             .fillMaxWidth()
             .then(
-                if (mentionsMe) {
-                    Modifier
+                when {
+                    isDeletedLogged -> Modifier
+                        .background(Color(0x22F23F43))
+                        .drawBehind {
+                            drawRect(
+                                color = Color(0xFFF23F43),
+                                size = Size(3.dp.toPx(), size.height)
+                            )
+                        }
+                    mentionsMe -> Modifier
                         .background(RustCordColors.MentionBg)
                         .drawBehind {
                             drawRect(
@@ -2572,8 +2683,7 @@ private fun MessageRow(
                                 size = Size(3.dp.toPx(), size.height)
                             )
                         }
-                } else {
-                    Modifier
+                    else -> Modifier
                 }
             )
             .combinedClickable(onClick = {}, onLongClick = onLongPress)
@@ -2614,13 +2724,58 @@ private fun MessageRow(
             Column(modifier = Modifier.weight(1f)) {
                 if (!grouped) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        val displayLabel = message.memberNick?.takeIf { it.isNotBlank() } ?: message.author.displayName
+                        val showRoleDot = authorRoleColor != null && (
+                            roleColorMode == "dot" || roleColorMode == "both" || RencordRegistry.BETTER_ROLE_DOT in enabledPlugins
+                        )
+                        val nameColor = if (roleColorMode == "dot") {
+                            LocalRustCordPalette.current.textPrimary
+                        } else {
+                            authorRoleColor ?: LocalRustCordPalette.current.textPrimary
+                        }
                         Text(
-                            text = message.memberNick?.takeIf { it.isNotBlank() } ?: message.author.displayName,
-                            color = authorRoleColor ?: LocalRustCordPalette.current.textPrimary,
+                            text = displayLabel,
+                            color = nameColor,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 14.sp,
                             modifier = Modifier.clickable { onUserClick(message.author) }
                         )
+                        if (showRoleDot && authorRoleColor != null) {
+                            Spacer(Modifier.width(5.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(authorRoleColor)
+                            )
+                        }
+                        if (RencordRegistry.SHOW_ME_YOUR_NAME in enabledPlugins &&
+                            !displayLabel.equals(message.author.username, ignoreCase = true)
+                        ) {
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = "@${message.author.username}",
+                                color = LocalRustCordPalette.current.textMuted,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (isDeletedLogged) {
+                            Spacer(Modifier.width(6.dp))
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = Color(0x33F23F43)
+                            ) {
+                                Text(
+                                    "DELETED",
+                                    color = Color(0xFFF23F43),
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
                         if (message.author.bot) {
                             Spacer(Modifier.width(6.dp))
                             Surface(
@@ -2643,6 +2798,18 @@ private fun MessageRow(
                             fontSize = 11.sp
                         )
                     }
+                }
+
+                editedOriginalText?.let { orig ->
+                    Text(
+                        text = "Original: $orig",
+                        color = LocalRustCordPalette.current.textMuted,
+                        fontSize = 11.sp,
+                        fontStyle = FontStyle.Italic,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 1.dp, bottom = 2.dp)
+                    )
                 }
 
                 if (message.content.isNotBlank()) {

@@ -122,6 +122,20 @@ data class RustCordUiState(
     val inspectedProfile: DiscordUserProfile? = null,
     val isLoadingProfile: Boolean = false,
     val streamerMode: Boolean = false,
+    // Phase 9: Authentic RustCord Appearance, Accessibility & Rencord Plugins
+    val gradientThemeId: Int = -1,
+    val uiTheme: String = "classic",
+    val saturation: Float = 1.0f,
+    val highContrast: Boolean = false,
+    val reducedMotion: Boolean = false,
+    val roleColorMode: String = "name",
+    val enabledPlugins: Set<String> = RencordRegistry.DEFAULT_ENABLED_IDS,
+    val voiceConnectedAtMs: Long? = null,
+    val deletedMessageIds: Set<String> = emptySet(),
+    val editedOriginals: Map<String, String> = emptyMap(),
+    val silentNextMessage: Boolean = false,
+    val pendingVoiceTapChannelId: String? = null,
+    val pendingVoiceTapAtMs: Long = 0L,
     val guildRoles: Map<String, List<DiscordRole>> = emptyMap(),
     val memberRoleIds: Map<String, Map<String, List<String>>> = emptyMap(),
     val guildSlashCommands: Map<String, List<SlashCommandItem>> = emptyMap(),
@@ -171,7 +185,14 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
             favoriteChannels = storage.loadFavoriteChannels(),
             savedAccounts = storage.loadSavedAccounts(),
             rememberLastChannel = storage.isRememberLastChannel(),
-            streamerMode = storage.isStreamerMode()
+            streamerMode = storage.isStreamerMode(),
+            gradientThemeId = storage.getGradientThemeId(),
+            uiTheme = storage.getUiTheme(),
+            saturation = storage.getSaturation(),
+            highContrast = storage.isHighContrast(),
+            reducedMotion = storage.isReducedMotion(),
+            roleColorMode = storage.getRoleColorMode(),
+            enabledPlugins = storage.getEnabledRencordPlugins()
         )
     )
     val state: StateFlow<RustCordUiState> = _state.asStateFlow()
@@ -573,6 +594,21 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
     fun joinVoiceChannel(channel: DiscordChannel) {
         val gid = channel.guildId ?: return
         val cur = _state.value
+        if (RencordRegistry.VOICE_CHAT_DOUBLE_CLICK in cur.enabledPlugins &&
+            cur.activeVoiceChannel?.id != channel.id
+        ) {
+            val now = System.currentTimeMillis()
+            if (cur.pendingVoiceTapChannelId != channel.id || now - cur.pendingVoiceTapAtMs > 3000L) {
+                _state.update {
+                    it.copy(
+                        pendingVoiceTapChannelId = channel.id,
+                        pendingVoiceTapAtMs = now
+                    )
+                }
+                return
+            }
+            _state.update { it.copy(pendingVoiceTapChannelId = null, pendingVoiceTapAtMs = 0L) }
+        }
         val guildName = cur.guilds.firstOrNull { it.id == gid }?.name
         val mute = if (cur.autoMuteOnVoiceJoin) true else cur.voiceSelfMute
         val deaf = cur.voiceSelfDeaf
@@ -673,11 +709,13 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                 val guessedKey = "guild:$gid:${ch.id}:$uid"
                 RustCordBridge.startScreenShare(gid, ch.id)
                 _state.update {
+                    val autoStreamer = RencordRegistry.STREAMER_MODE_ON_STREAM in it.enabledPlugins
                     it.copy(
                         voiceCameraEnabled = false,
                         voiceScreenShareEnabled = true,
                         voiceActiveStreamKey = guessedKey,
-                        voiceVideoTxFrames = 0L
+                        voiceVideoTxFrames = 0L,
+                        streamerMode = if (autoStreamer) true else it.streamerMode
                     )
                 }
             }
@@ -704,7 +742,8 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
             it.copy(
                 voiceScreenShareEnabled = false,
                 voiceActiveStreamKey = null,
-                voiceVideoTxFrames = 0L
+                voiceVideoTxFrames = 0L,
+                streamerMode = storage.isStreamerMode()
             )
         }
     }
@@ -721,6 +760,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         _state.update {
             it.copy(
                 activeVoiceChannel = null,
+                voiceConnectedAtMs = null,
                 activeVoiceGuildName = null,
                 voiceStatus = VoiceStatus.DISCONNECTED,
                 voiceDaveE2ee = false,
@@ -942,7 +982,8 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun startReply(message: DiscordMessage) {
-        _state.update { it.copy(replyingTo = message, replyPing = true, editingMessage = null) }
+        val defaultPing = RencordRegistry.NO_REPLY_MENTION !in _state.value.enabledPlugins
+        _state.update { it.copy(replyingTo = message, replyPing = defaultPing, editingMessage = null) }
     }
 
     fun toggleReplyPing() {
@@ -1330,21 +1371,30 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun sendMessage(text: String, onSent: (String) -> Unit = {}) {
-        val trimmed = text.trim()
         val s = _state.value
         val ch = s.selectedChannel ?: return
-        if (trimmed.isEmpty() || s.isSending) return
+        var processed = text.trim()
+        if (processed.isEmpty() || s.isSending) return
+        if (RencordRegistry.UNINDENT in s.enabledPlugins) {
+            processed = RencordEngine.unindentCodeBlocks(processed)
+        }
+        if (RencordRegistry.CLEAR_URLS in s.enabledPlugins) {
+            processed = RencordEngine.cleanUrlsInText(processed)
+        }
+        val editing = s.editingMessage
+        if (editing == null && s.silentNextMessage && !processed.startsWith("@silent ")) {
+            processed = "@silent $processed"
+        }
 
         val targetChannelId = ch.id
-        val editing = s.editingMessage
         val replying = s.replyingTo
 
-        _state.update { it.copy(isSending = true) }
+        _state.update { it.copy(isSending = true, silentNextMessage = false) }
         viewModelScope.launch {
             val result = if (editing != null) {
-                RustCordBridge.editMessage(targetChannelId, editing.id, trimmed)
+                RustCordBridge.editMessage(targetChannelId, editing.id, processed)
             } else {
-                RustCordBridge.sendMessage(targetChannelId, trimmed, replying?.id.orEmpty(), s.replyPing)
+                RustCordBridge.sendMessage(targetChannelId, processed, replying?.id.orEmpty(), s.replyPing)
             }
 
             result
@@ -1391,9 +1441,20 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         val targetChannelId = ch.id
         val replyToId = s.replyingTo?.id.orEmpty()
 
+        val finalFilename = if (RencordRegistry.ANONYMISE_FILE_NAMES in s.enabledPlugins) {
+            RencordEngine.anonymizeFilename(filename)
+        } else {
+            filename
+        }
+        val finalCaption = if (RencordRegistry.CLEAR_URLS in s.enabledPlugins) {
+            RencordEngine.cleanUrlsInText(caption)
+        } else {
+            caption
+        }
+
         _state.update { it.copy(isSending = true) }
         viewModelScope.launch {
-            RustCordBridge.sendAttachment(targetChannelId, caption, filename, bytes, mimeType, replyToId, s.replyPing)
+            RustCordBridge.sendAttachment(targetChannelId, finalCaption, finalFilename, bytes, mimeType, replyToId, s.replyPing)
                 .onSuccess { msg ->
                     val base = messageCache[targetChannelId].orEmpty()
                     val updated = if (base.any { it.id == msg.id }) base else base + msg
@@ -1663,6 +1724,53 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         _state.update { it.copy(streamerMode = enabled) }
     }
 
+    fun setGradientThemeId(id: Int) {
+        storage.setGradientThemeId(id)
+        _state.update { it.copy(gradientThemeId = id) }
+    }
+
+    fun setUiTheme(theme: String) {
+        storage.setUiTheme(theme)
+        _state.update { it.copy(uiTheme = theme) }
+    }
+
+    fun setSaturation(value: Float) {
+        val clamped = value.coerceIn(0.0f, 1.0f)
+        storage.setSaturation(clamped)
+        _state.update { it.copy(saturation = clamped) }
+    }
+
+    fun setHighContrast(enabled: Boolean) {
+        storage.setHighContrast(enabled)
+        _state.update { it.copy(highContrast = enabled) }
+    }
+
+    fun setReducedMotion(enabled: Boolean) {
+        storage.setReducedMotion(enabled)
+        _state.update { it.copy(reducedMotion = enabled) }
+    }
+
+    fun setRoleColorMode(mode: String) {
+        storage.setRoleColorMode(mode)
+        _state.update { it.copy(roleColorMode = mode) }
+    }
+
+    fun toggleRencordPlugin(pluginId: String, enabled: Boolean) {
+        val next = _state.value.enabledPlugins.toMutableSet()
+        if (enabled) next.add(pluginId) else next.remove(pluginId)
+        storage.setEnabledRencordPlugins(next)
+        _state.update { it.copy(enabledPlugins = next) }
+        if (pluginId == RencordRegistry.SILENT_TYPING && enabled) {
+            setSendTypingIndicator(false)
+        }
+    }
+
+    fun isPluginEnabled(pluginId: String): Boolean = pluginId in _state.value.enabledPlugins
+
+    fun toggleSilentNextMessage() {
+        _state.update { it.copy(silentNextMessage = !it.silentNextMessage) }
+    }
+
     fun exportSettingsJson(): String {
         return storage.exportSettingsJson(_state.value.currentUser?.id)
     }
@@ -1695,6 +1803,13 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                     autoMuteOnVoiceJoin = storage.isAutoMuteOnVoiceJoin(),
                     rememberLastChannel = storage.isRememberLastChannel(),
                     streamerMode = storage.isStreamerMode(),
+                    gradientThemeId = storage.getGradientThemeId(),
+                    uiTheme = storage.getUiTheme(),
+                    saturation = storage.getSaturation(),
+                    highContrast = storage.isHighContrast(),
+                    reducedMotion = storage.isReducedMotion(),
+                    roleColorMode = storage.getRoleColorMode(),
+                    enabledPlugins = storage.getEnabledRencordPlugins(),
                     recentEmojis = storage.loadRecentEmojis(),
                     favoriteChannels = storage.loadFavoriteChannels(uid)
                 )
@@ -1727,7 +1842,14 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                 voiceVadThreshold = 220f,
                 voiceBitrateKbps = 64,
                 autoMuteOnVoiceJoin = false,
-                streamerMode = false
+                streamerMode = false,
+                gradientThemeId = -1,
+                uiTheme = "classic",
+                saturation = 1.0f,
+                highContrast = false,
+                reducedMotion = false,
+                roleColorMode = "name",
+                enabledPlugins = RencordRegistry.DEFAULT_ENABLED_IDS
             )
         }
     }
@@ -1884,6 +2006,17 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                 val hasEmbeds = payload.has("embeds") && !payload.isNull("embeds")
                 val hasAttachments = payload.has("attachments") && !payload.isNull("attachments")
                 if (hasContent || hasEditedTs || hasPinned || hasEmbeds || hasAttachments) {
+                    if (hasContent && RencordRegistry.MESSAGE_LOGGER in _state.value.enabledPlugins) {
+                        val existingMsg = messageCache[cid]?.firstOrNull { it.id == id }
+                            ?: _state.value.messages.firstOrNull { it.id == id }
+                        val newContent = payload.optString("content")
+                        if (existingMsg != null && existingMsg.content.isNotBlank() && existingMsg.content != newContent) {
+                            _state.update { cur ->
+                                if (id in cur.editedOriginals) cur
+                                else cur.copy(editedOriginals = cur.editedOriginals + (id to existingMsg.content))
+                            }
+                        }
+                    }
                     val applyPatch: (DiscordMessage) -> DiscordMessage = { m ->
                         if (m.id != id) {
                             m
@@ -1914,12 +2047,18 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
             "MESSAGE_DELETE" -> {
                 val id = payload.optString("id")
                 val cid = payload.optString("channel_id")
-                messageCache[cid]?.let { existing ->
-                    messageCache[cid] = existing.filterNot { it.id == id }
-                }
-                if (_state.value.selectedChannel?.id == cid) {
+                if (RencordRegistry.MESSAGE_LOGGER in _state.value.enabledPlugins) {
                     _state.update { cur ->
-                        cur.copy(messages = cur.messages.filterNot { it.id == id })
+                        cur.copy(deletedMessageIds = cur.deletedMessageIds + id)
+                    }
+                } else {
+                    messageCache[cid]?.let { existing ->
+                        messageCache[cid] = existing.filterNot { it.id == id }
+                    }
+                    if (_state.value.selectedChannel?.id == cid) {
+                        _state.update { cur ->
+                            cur.copy(messages = cur.messages.filterNot { it.id == id })
+                        }
                     }
                 }
             }
@@ -1939,6 +2078,9 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                 val isE2ee = payload.optBoolean("dave_e2ee", false)
                 if (st == VoiceStatus.CONNECTED) {
                     val cur = _state.value
+                    if (cur.voiceConnectedAtMs == null) {
+                        _state.update { it.copy(voiceConnectedAtMs = System.currentTimeMillis()) }
+                    }
                     voiceAudioEngine.start(cur.voiceSelfMute, cur.voiceSelfDeaf)
                     cur.activeVoiceChannel?.let { ch ->
                         VoiceForegroundService.startOrUpdate(getApplication(), ch.displayName, cur.activeVoiceGuildName, cur.voiceSelfMute)

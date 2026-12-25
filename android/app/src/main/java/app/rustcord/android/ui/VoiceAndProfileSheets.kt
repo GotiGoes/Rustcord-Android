@@ -35,6 +35,7 @@ import android.view.SurfaceView
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import app.rustcord.android.*
+import kotlinx.coroutines.delay
 import coil.compose.AsyncImage
 
 @Composable
@@ -55,11 +56,24 @@ fun VoiceConnectedBanner(
         VoiceStatus.ERROR -> palette.dnd
         VoiceStatus.DISCONNECTED -> palette.offline
     }
+    var callTimerTick by remember(state.voiceConnectedAtMs) { mutableStateOf(System.currentTimeMillis()) }
+    val showTimer = state.voiceStatus == VoiceStatus.CONNECTED &&
+        state.voiceConnectedAtMs != null &&
+        RencordRegistry.CALL_TIMER in state.enabledPlugins
+    LaunchedEffect(showTimer, state.voiceConnectedAtMs) {
+        while (showTimer) {
+            callTimerTick = System.currentTimeMillis()
+            delay(1000L)
+        }
+    }
     val pingSuffix = if (state.voiceStatus == VoiceStatus.CONNECTED && state.voicePingMs >= 0) {
         " • ${state.voicePingMs} ms"
     } else ""
+    val timerSuffix = if (showTimer && state.voiceConnectedAtMs != null) {
+        " • ${RencordEngine.formatCallDuration(state.voiceConnectedAtMs, callTimerTick)}"
+    } else ""
     val statusLabel = when (state.voiceStatus) {
-        VoiceStatus.CONNECTED -> (if (state.voiceDaveE2ee) "Voice Connected (DAVE)" else "Voice Connected") + pingSuffix
+        VoiceStatus.CONNECTED -> (if (state.voiceDaveE2ee) "Voice Connected (DAVE)" else "Voice Connected") + pingSuffix + timerSuffix
         VoiceStatus.SECURING -> "Securing Voice (DAVE E2EE)…"
         VoiceStatus.CONNECTING -> "Connecting to Voice…"
         VoiceStatus.ERROR -> "Voice Error"

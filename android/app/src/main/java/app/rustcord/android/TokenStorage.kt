@@ -209,6 +209,48 @@ class TokenStorage(context: Context) {
         settingsPrefs.edit().putBoolean("remember_last_channel", enabled).apply()
     }
 
+
+    fun getGradientThemeId(): Int = settingsPrefs.getInt("gradient_theme_id", -1)
+    fun setGradientThemeId(id: Int) {
+        settingsPrefs.edit().putInt("gradient_theme_id", id).apply()
+    }
+
+    fun getUiTheme(): String = settingsPrefs.getString("ui_theme", "classic") ?: "classic"
+    fun setUiTheme(theme: String) {
+        settingsPrefs.edit().putString("ui_theme", theme).apply()
+    }
+
+    fun getSaturation(): Float = settingsPrefs.getFloat("saturation", 1.0f).coerceIn(0.0f, 1.0f)
+    fun setSaturation(value: Float) {
+        settingsPrefs.edit().putFloat("saturation", value.coerceIn(0.0f, 1.0f)).apply()
+    }
+
+    fun isHighContrast(): Boolean = settingsPrefs.getBoolean("high_contrast", false)
+    fun setHighContrast(enabled: Boolean) {
+        settingsPrefs.edit().putBoolean("high_contrast", enabled).apply()
+    }
+
+    fun isReducedMotion(): Boolean = settingsPrefs.getBoolean("reduced_motion", false)
+    fun setReducedMotion(enabled: Boolean) {
+        settingsPrefs.edit().putBoolean("reduced_motion", enabled).apply()
+    }
+
+    fun getRoleColorMode(): String = settingsPrefs.getString("role_color_mode", "name") ?: "name"
+    fun setRoleColorMode(mode: String) {
+        settingsPrefs.edit().putString("role_color_mode", mode).apply()
+    }
+
+    fun getEnabledRencordPlugins(): Set<String> {
+        val raw = settingsPrefs.getString("rencord_plugins_csv", null)
+            ?: return RencordRegistry.DEFAULT_ENABLED_IDS
+        if (raw.isBlank()) return emptySet()
+        return raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+    }
+
+    fun setEnabledRencordPlugins(ids: Set<String>) {
+        settingsPrefs.edit().putString("rencord_plugins_csv", ids.sorted().joinToString(",")).apply()
+    }
+
     fun isStreamerMode(): Boolean = settingsPrefs.getBoolean("streamer_mode", false)
     fun setStreamerMode(enabled: Boolean) {
         settingsPrefs.edit().putBoolean("streamer_mode", enabled).apply()
@@ -240,6 +282,13 @@ class TokenStorage(context: Context) {
             put("autoMuteOnVoiceJoin", isAutoMuteOnVoiceJoin())
             put("rememberLastChannel", isRememberLastChannel())
             put("streamerMode", isStreamerMode())
+            put("gradientThemeId", getGradientThemeId())
+            put("uiTheme", getUiTheme())
+            put("saturation", getSaturation().toDouble())
+            put("highContrast", isHighContrast())
+            put("reducedMotion", isReducedMotion())
+            put("roleColorMode", getRoleColorMode())
+            put("rencordPlugins", JSONArray(getEnabledRencordPlugins().sorted()))
         }
         root.put("settings", s)
         val emojisArr = JSONArray()
@@ -287,6 +336,17 @@ class TokenStorage(context: Context) {
         if (s.has("autoMuteOnVoiceJoin")) { setAutoMuteOnVoiceJoin(s.optBoolean("autoMuteOnVoiceJoin", false)); applied++ }
         if (s.has("rememberLastChannel")) { setRememberLastChannel(s.optBoolean("rememberLastChannel", true)); applied++ }
         if (s.has("streamerMode")) { setStreamerMode(s.optBoolean("streamerMode", false)); applied++ }
+        if (s.has("gradientThemeId")) { setGradientThemeId(s.optInt("gradientThemeId", -1)); applied++ }
+        if (s.has("uiTheme")) { setUiTheme(s.optString("uiTheme", "classic")); applied++ }
+        if (s.has("saturation")) { setSaturation(s.optDouble("saturation", 1.0).toFloat()); applied++ }
+        if (s.has("highContrast")) { setHighContrast(s.optBoolean("highContrast", false)); applied++ }
+        if (s.has("reducedMotion")) { setReducedMotion(s.optBoolean("reducedMotion", false)); applied++ }
+        if (s.has("roleColorMode")) { setRoleColorMode(s.optString("roleColorMode", "name")); applied++ }
+        s.optJSONArray("rencordPlugins")?.let { arr ->
+            val set = (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { id -> id.isNotBlank() } }.toSet()
+            setEnabledRencordPlugins(set)
+            applied++
+        }
 
         root.optJSONArray("recentEmojis")?.let { arr ->
             val list = (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { e -> e.isNotBlank() } }

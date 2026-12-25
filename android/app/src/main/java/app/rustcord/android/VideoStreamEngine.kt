@@ -27,6 +27,7 @@ import androidx.core.content.ContextCompat
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
@@ -60,6 +61,7 @@ class VideoStreamEngine(
 
     private val running = AtomicBoolean(false)
     private val framesSent = AtomicLong(0L)
+    private val sessionGen = AtomicInteger(0)
 
     @Volatile private var currentMode: String = "NONE" // "NONE", "SCREEN", "CAMERA"
     @Volatile private var previewSurface: Surface? = null
@@ -164,7 +166,6 @@ class VideoStreamEngine(
         val targetPixels = targetW.toLong() * targetH.toLong()
         return candidates.minByOrNull { sz ->
             val pixDiff = abs(sz.width.toLong() * sz.height.toLong() - targetPixels)
-            // Prefer 16:9 or 4:3 standard landscape sizes
             val ratioPenalty = if (sz.width >= sz.height) 0L else 500_000L
             pixDiff + ratioPenalty
         } ?: Size(640, 480)
@@ -249,39 +250,50 @@ class VideoStreamEngine(
         handler: Handler,
         includePreview: Boolean = true
     ) {
+        val gen = sessionGen.incrementAndGet()
         runCatching { captureSession?.close() }
         captureSession = null
 
         val targets = buildList {
-            add(encSurface)
+            if (encSurface.isValid) add(encSurface)
             if (includePreview) {
                 previewSurface?.takeIf { it.isValid }?.let { add(it) }
             }
         }
+        if (targets.isEmpty() || !running.get() || cameraDevice !== camera) return
+
         runCatching {
             @Suppress("DEPRECATION")
             camera.createCaptureSession(
                 targets,
                 object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(session: CameraCaptureSession) {
-                        if (!running.get() || cameraDevice !== camera) {
-                            session.close()
+                        if (gen != sessionGen.get() || !running.get() || cameraDevice !== camera) {
+                            runCatching { session.close() }
                             return
                         }
                         captureSession = session
                         runCatching {
                             val req = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
-                                targets.forEach { addTarget(it) }
+                                targets.forEach { if (it.isValid) addTarget(it) }
                             }
                             session.setRepeatingRequest(req.build(), null, handler)
                         }.onFailure { e ->
-                            Log.e(TAG, "Camera repeating request failed", e)
-                            onError?.invoke("Camera stream error: ${e.message}")
+                            // Ignore IllegalStateException when a newer session superseded this one
+                            if (gen == sessionGen.get() && running.get() && e !is IllegalStateException) {
+                                Log.e(TAG, "Camera repeating request failed", e)
+                                onError?.invoke("Camera stream error: ${e.message}")
+                            } else {
+                                Log.d(TAG, "Ignoring superseded camera session state: ${e.message}")
+                            }
                         }
                     }
 
                     override fun onConfigureFailed(session: CameraCaptureSession) {
-                        if (includePreview && targets.size > 1 && running.get() && cameraDevice === camera) {
+                        if (gen != sessionGen.get() || !running.get() || cameraDevice !== camera) {
+                            return
+                        }
+                        if (includePreview && targets.size > 1) {
                             Log.w(TAG, "Camera session with preview failed; retrying encoder-only")
                             configureCameraSession(camera, encSurface, handler, includePreview = false)
                         } else {
@@ -292,8 +304,10 @@ class VideoStreamEngine(
                 handler
             )
         }.onFailure { e ->
-            Log.e(TAG, "createCaptureSession failed", e)
-            onError?.invoke("Camera session failed: ${e.message}")
+            if (gen == sessionGen.get() && running.get() && e !is IllegalStateException) {
+                Log.e(TAG, "createCaptureSession failed", e)
+                onError?.invoke("Camera session failed: ${e.message}")
+            }
         }
     }
 
@@ -378,6 +392,7 @@ class VideoStreamEngine(
     fun stop() {
         running.set(false)
         currentMode = "NONE"
+        sessionGen.incrementAndGet()
 
         runCatching { captureSession?.close() }
         captureSession = null
