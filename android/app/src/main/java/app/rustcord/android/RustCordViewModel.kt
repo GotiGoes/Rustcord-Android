@@ -2094,7 +2094,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         _state.update { it.copy(toastBanner = null) }
     }
 
-    private fun showToast(msg: String) {
+    fun showToast(msg: String) {
         _state.update { it.copy(toastBanner = msg) }
     }
 

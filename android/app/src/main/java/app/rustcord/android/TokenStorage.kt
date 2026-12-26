@@ -659,15 +659,21 @@ class TokenStorage(context: Context) {
                 DiscordMessage(
                     id = id,
                     channelId = o.optString("channel_id", channelId),
-                    content = o.optString("content", ""),
-                    timestamp = o.optString("timestamp", ""),
                     author = DiscordUser(
                         id = o.optString("author_id"),
                         username = o.optString("author_username", "Unknown"),
                         globalName = o.optString("author_global").takeIf { it.isNotBlank() },
                         avatar = o.optString("author_avatar").takeIf { it.isNotBlank() },
                         bot = o.optBoolean("author_bot", false)
-                    )
+                    ),
+                    content = o.optString("content", ""),
+                    timestamp = o.optString("timestamp", ""),
+                    editedTimestamp = null,
+                    pinned = false,
+                    attachments = emptyList(),
+                    embeds = emptyList(),
+                    reactions = emptyList(),
+                    referencedMessage = null
                 )
             }
         }.getOrDefault(emptyList())
