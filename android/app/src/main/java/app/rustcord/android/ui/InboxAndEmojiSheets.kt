@@ -25,7 +25,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.rustcord.android.BookmarkedMessage
 import app.rustcord.android.DiscordChannel
+import app.rustcord.android.DiscordCustomEmoji
 import app.rustcord.android.RustCordUiState
+import coil.compose.AsyncImage
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

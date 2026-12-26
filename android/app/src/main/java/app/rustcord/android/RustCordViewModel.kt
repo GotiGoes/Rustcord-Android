@@ -2326,7 +2326,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
     private suspend fun dispatchScheduledMessage(item: ScheduledMessage) {
         scheduledJobs.remove(item.id)
         _state.update { s -> s.copy(scheduledMessages = s.scheduledMessages.filterNot { it.id == item.id }) }
-        RustCordBridge.sendMessage(item.channelId, item.content, null, true)
+        RustCordBridge.sendMessage(item.channelId, item.content, "", true)
             .onSuccess { msg ->
                 _state.update { s ->
                     if (s.selectedChannel?.id == item.channelId) {

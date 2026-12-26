@@ -489,7 +489,7 @@ fun StickerPickerSheet(
                                 modifier = Modifier.padding(8.dp)
                             ) {
                                 AsyncImage(
-                                    model = sticker.cdnUrl,
+                                    model = sticker.imageUrl,
                                     contentDescription = sticker.name,
                                     contentScale = ContentScale.Fit,
                                     modifier = Modifier.size(72.dp)

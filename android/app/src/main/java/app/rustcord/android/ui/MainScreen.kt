@@ -3477,7 +3477,7 @@ private fun MessageRow(
 }
 
 @Composable
-private fun UserAvatar(user: DiscordUser?, size: Int, avatarShape: String = "circle") {
+internal fun UserAvatar(user: DiscordUser?, size: Int, avatarShape: String = "circle") {
     val shape = when (avatarShape) {
         "rounded" -> RoundedCornerShape(10.dp)
         "square" -> RoundedCornerShape(4.dp)
