@@ -753,6 +753,162 @@ impl DiscordHttp {
         let path = format!("/guilds/{}/application-command-index", guild_id);
         self.request_json(Method::GET, &path, None).await
     }
+
+    pub async fn get_invite(&self, code: &str) -> Result<Value> {
+        let clean = code
+            .trim()
+            .trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .trim_start_matches("discord.gg/")
+            .trim_start_matches("discord.com/invite/")
+            .trim_start_matches("discordapp.com/invite/")
+            .split(['?', '#', '/'])
+            .next()
+            .unwrap_or(code)
+            .trim();
+        let path = format!(
+            "/invites/{}?with_counts=true&with_expiration=true",
+            url_encode(clean)
+        );
+        self.request_json(Method::GET, &path, None).await
+    }
+
+    pub async fn accept_invite(&self, code: &str) -> Result<Value> {
+        let clean = code
+            .trim()
+            .trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .trim_start_matches("discord.gg/")
+            .trim_start_matches("discord.com/invite/")
+            .trim_start_matches("discordapp.com/invite/")
+            .split(['?', '#', '/'])
+            .next()
+            .unwrap_or(code)
+            .trim();
+        let path = format!("/invites/{}", url_encode(clean));
+        self.request_json(Method::POST, &path, Some(json!({}))).await
+    }
+
+    pub async fn create_invite(
+        &self,
+        channel_id: &str,
+        max_age: i32,
+        max_uses: i32,
+    ) -> Result<Value> {
+        let path = format!("/channels/{}/invites", channel_id);
+        let body = json!({
+            "max_age": max_age.max(0),
+            "max_uses": max_uses.max(0),
+            "temporary": false,
+            "unique": true
+        });
+        self.request_json(Method::POST, &path, Some(body)).await
+    }
+
+    pub async fn leave_guild(&self, guild_id: &str) -> Result<Value> {
+        let path = format!("/users/@me/guilds/{}", guild_id);
+        self.request_json(Method::DELETE, &path, Some(json!({ "lurking": false })))
+            .await
+    }
+
+    pub async fn create_channel(
+        &self,
+        guild_id: &str,
+        name: &str,
+        channel_type: i32,
+    ) -> Result<Value> {
+        let path = format!("/guilds/{}/channels", guild_id);
+        let body = json!({
+            "name": name.trim(),
+            "type": channel_type
+        });
+        self.request_json(Method::POST, &path, Some(body)).await
+    }
+
+    pub async fn kick_member(&self, guild_id: &str, user_id: &str) -> Result<Value> {
+        let path = format!("/guilds/{}/members/{}", guild_id, user_id);
+        self.request_json(Method::DELETE, &path, None).await
+    }
+
+    pub async fn ban_member(
+        &self,
+        guild_id: &str,
+        user_id: &str,
+        delete_message_seconds: i32,
+    ) -> Result<Value> {
+        let path = format!("/guilds/{}/bans/{}", guild_id, user_id);
+        let body = json!({
+            "delete_message_seconds": delete_message_seconds.clamp(0, 604800)
+        });
+        self.request_json(Method::PUT, &path, Some(body)).await
+    }
+
+    pub async fn timeout_member(
+        &self,
+        guild_id: &str,
+        user_id: &str,
+        until_iso: &str,
+    ) -> Result<Value> {
+        let path = format!("/guilds/{}/members/{}", guild_id, user_id);
+        let val = if until_iso.trim().is_empty() {
+            Value::Null
+        } else {
+            Value::String(until_iso.trim().to_string())
+        };
+        let body = json!({ "communication_disabled_until": val });
+        self.request_json(Method::PATCH, &path, Some(body)).await
+    }
+
+    pub async fn set_member_nick(
+        &self,
+        guild_id: &str,
+        user_id: &str,
+        nick: &str,
+    ) -> Result<Value> {
+        let path = format!("/guilds/{}/members/{}", guild_id, user_id);
+        let val = if nick.trim().is_empty() {
+            Value::Null
+        } else {
+            Value::String(nick.trim().to_string())
+        };
+        let body = json!({ "nick": val });
+        self.request_json(Method::PATCH, &path, Some(body)).await
+    }
+
+    pub async fn update_my_profile(
+        &self,
+        global_name: &str,
+        bio: &str,
+        pronouns: &str,
+    ) -> Result<Value> {
+        if !global_name.trim().is_empty() {
+            self.request_json(
+                Method::PATCH,
+                "/users/@me",
+                Some(json!({ "global_name": global_name.trim() })),
+            )
+            .await?;
+        }
+        let profile_body = json!({
+            "bio": bio,
+            "pronouns": pronouns
+        });
+        self.request_json(Method::PATCH, "/users/@me/profile", Some(profile_body))
+            .await
+    }
+
+    pub async fn search_gifs(&self, query: &str) -> Result<Value> {
+        let trimmed = query.trim();
+        let path = if trimmed.is_empty() {
+            "/gifs/trending?media_format=gif&provider=tenor&locale=en-US&limit=24".to_string()
+        } else {
+            format!(
+                "/gifs/search?q={}&media_format=gif&provider=tenor&locale=en-US&limit=24",
+                url_encode(trimmed)
+            )
+        };
+        self.request_json(Method::GET, &path, None).await
+    }
 }
 
 fn url_encode(input: &str) -> String {

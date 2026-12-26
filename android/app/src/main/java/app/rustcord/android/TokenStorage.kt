@@ -480,6 +480,100 @@ class TokenStorage(context: Context) {
         securePrefs?.edit()?.putString("saved_accounts_json", arr.toString())?.apply()
     }
 
+    fun getPinnedDmIds(): Set<String> =
+        settingsPrefs.getStringSet("pinned_dm_ids", emptySet())?.toSet() ?: emptySet()
+
+    fun setPinnedDmIds(ids: Set<String>) {
+        settingsPrefs.edit().putStringSet("pinned_dm_ids", ids).apply()
+    }
+
+    fun getMutedGuildIds(): Set<String> =
+        settingsPrefs.getStringSet("muted_guild_ids", emptySet())?.toSet() ?: emptySet()
+
+    fun setMutedGuildIds(ids: Set<String>) {
+        settingsPrefs.edit().putStringSet("muted_guild_ids", ids).apply()
+    }
+
+    fun getFavoriteGifs(): List<GifSearchResult> {
+        val raw = settingsPrefs.getString("favorite_gifs_json", null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val url = o.optString("url").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                GifSearchResult(
+                    id = o.optString("id", url.hashCode().toString()),
+                    title = o.optString("title", "GIF"),
+                    url = url,
+                    previewUrl = o.optString("previewUrl", url)
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveFavoriteGifs(list: List<GifSearchResult>) {
+        val arr = JSONArray()
+        list.take(60).forEach { g ->
+            arr.put(JSONObject().apply {
+                put("id", g.id)
+                put("title", g.title)
+                put("url", g.url)
+                put("previewUrl", g.previewUrl)
+            })
+        }
+        settingsPrefs.edit().putString("favorite_gifs_json", arr.toString()).apply()
+    }
+
+    fun getFriendNicknames(): Map<String, String> {
+        val raw = settingsPrefs.getString("friend_nicknames_json", null) ?: return emptyMap()
+        return runCatching {
+            val o = JSONObject(raw)
+            val map = mutableMapOf<String, String>()
+            val keys = o.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = o.optString(k)
+                if (v.isNotBlank()) map[k] = v
+            }
+            map
+        }.getOrDefault(emptyMap())
+    }
+
+    fun saveFriendNicknames(map: Map<String, String>) {
+        val o = JSONObject()
+        map.forEach { (k, v) -> if (v.isNotBlank()) o.put(k, v) }
+        settingsPrefs.edit().putString("friend_nicknames_json", o.toString()).apply()
+    }
+
+    fun getServerFolders(): List<ServerFolder> {
+        val raw = settingsPrefs.getString("server_folders_json", null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val id = o.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val name = o.optString("name", "Folder")
+                val color = o.optLong("colorHex", 0xFF5865F2L)
+                val gArr = o.optJSONArray("guildIds") ?: JSONArray()
+                val gids = (0 until gArr.length()).mapNotNull { j -> gArr.optString(j).takeIf { it.isNotBlank() } }
+                ServerFolder(id = id, name = name, colorHex = color, guildIds = gids)
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveServerFolders(folders: List<ServerFolder>) {
+        val arr = JSONArray()
+        folders.forEach { f ->
+            arr.put(JSONObject().apply {
+                put("id", f.id)
+                put("name", f.name)
+                put("colorHex", f.colorHex)
+                put("guildIds", JSONArray(f.guildIds))
+            })
+        }
+        settingsPrefs.edit().putString("server_folders_json", arr.toString()).apply()
+    }
+
     fun resetSettings() {
         val savedBookmarks = settingsPrefs.getString("bookmarks_json", null)
         val savedEmojis = settingsPrefs.getString("recent_emojis", null)

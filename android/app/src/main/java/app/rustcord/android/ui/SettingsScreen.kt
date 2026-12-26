@@ -775,6 +775,60 @@ private fun ProfilesSettingsPage(
     onFeedback: (String) -> Unit
 ) {
     val palette = LocalRustCordPalette.current
+    var displayNameInput by remember(state.currentUser?.globalName) {
+        mutableStateOf(state.currentUser?.globalName ?: state.currentUser?.displayName.orEmpty())
+    }
+    var pronounsInput by remember { mutableStateOf("") }
+    var bioInput by remember { mutableStateOf("") }
+    var savingProfile by remember { mutableStateOf(false) }
+
+    SettingsSectionHeader("PROFILE EDITOR (DISCORD ACCOUNT)")
+    SettingsCard {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedTextField(
+                value = displayNameInput,
+                onValueChange = { displayNameInput = it },
+                singleLine = true,
+                label = { Text("Display Name") },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(palette.controlCornerDp.dp)
+            )
+            OutlinedTextField(
+                value = pronounsInput,
+                onValueChange = { pronounsInput = it },
+                singleLine = true,
+                label = { Text("Pronouns") },
+                placeholder = { Text("e.g. he/him, she/her, they/them", color = palette.textMuted) },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(palette.controlCornerDp.dp)
+            )
+            OutlinedTextField(
+                value = bioInput,
+                onValueChange = { bioInput = it.take(190) },
+                label = { Text("About Me (${bioInput.length}/190)") },
+                placeholder = { Text("Write a short bio…", color = palette.textMuted) },
+                minLines = 2,
+                maxLines = 4,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(palette.controlCornerDp.dp)
+            )
+            Button(
+                onClick = {
+                    savingProfile = true
+                    viewModel.updateMyProfile(displayNameInput, bioInput, pronounsInput) { res ->
+                        savingProfile = false
+                        onFeedback(res.fold({ "Discord profile updated!" }, { "Update failed: ${it.message}" }))
+                    }
+                },
+                enabled = !savingProfile,
+                colors = ButtonDefaults.buttonColors(containerColor = palette.blurple),
+                shape = RoundedCornerShape(palette.controlCornerDp.dp)
+            ) {
+                Text(if (savingProfile) "Saving…" else "Save Profile Changes")
+            }
+        }
+    }
+
     SettingsSectionHeader("CUSTOM STATUS")
     SettingsCard {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

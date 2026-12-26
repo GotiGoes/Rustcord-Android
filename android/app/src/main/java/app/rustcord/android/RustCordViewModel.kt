@@ -136,6 +136,21 @@ data class RustCordUiState(
     val silentNextMessage: Boolean = false,
     val pendingVoiceTapChannelId: String? = null,
     val pendingVoiceTapAtMs: Long = 0L,
+    // Phase 10: Core Discord, Invites, Server Settings, Moderation, GIFs & Folders
+    val pinnedDmIds: Set<String> = emptySet(),
+    val mutedGuildIds: Set<String> = emptySet(),
+    val favoriteGifs: List<GifSearchResult> = emptyList(),
+    val friendNicknames: Map<String, String> = emptyMap(),
+    val serverFolders: List<ServerFolder> = emptyList(),
+    val expandedFolderIds: Set<String> = emptySet(),
+    val inviteCache: Map<String, DiscordInviteInfo> = emptyMap(),
+    val showServerInfoSheet: Boolean = false,
+    val showJoinServerDialog: Boolean = false,
+    val showGifPickerSheet: Boolean = false,
+    val gifSearchResults: List<GifSearchResult> = emptyList(),
+    val isSearchingGifs: Boolean = false,
+    val lastCreatedInviteUrl: String? = null,
+    val toastBanner: String? = null,
     val guildRoles: Map<String, List<DiscordRole>> = emptyMap(),
     val memberRoleIds: Map<String, Map<String, List<String>>> = emptyMap(),
     val guildSlashCommands: Map<String, List<SlashCommandItem>> = emptyMap(),
@@ -192,7 +207,12 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
             highContrast = storage.isHighContrast(),
             reducedMotion = storage.isReducedMotion(),
             roleColorMode = storage.getRoleColorMode(),
-            enabledPlugins = storage.getEnabledRencordPlugins()
+            enabledPlugins = storage.getEnabledRencordPlugins(),
+            pinnedDmIds = storage.getPinnedDmIds(),
+            mutedGuildIds = storage.getMutedGuildIds(),
+            favoriteGifs = storage.getFavoriteGifs(),
+            friendNicknames = storage.getFriendNicknames(),
+            serverFolders = storage.getServerFolders()
         )
     )
     val state: StateFlow<RustCordUiState> = _state.asStateFlow()
@@ -1769,6 +1789,255 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
 
     fun toggleSilentNextMessage() {
         _state.update { it.copy(silentNextMessage = !it.silentNextMessage) }
+    }
+
+    fun dismissToastBanner() {
+        _state.update { it.copy(toastBanner = null) }
+    }
+
+    private fun showToast(msg: String) {
+        _state.update { it.copy(toastBanner = msg) }
+    }
+
+    fun openServerInfoSheet() {
+        _state.update { it.copy(showServerInfoSheet = true, lastCreatedInviteUrl = null) }
+    }
+
+    fun closeServerInfoSheet() {
+        _state.update { it.copy(showServerInfoSheet = false) }
+    }
+
+    fun openJoinServerDialog() {
+        _state.update { it.copy(showJoinServerDialog = true) }
+    }
+
+    fun closeJoinServerDialog() {
+        _state.update { it.copy(showJoinServerDialog = false) }
+    }
+
+    fun openGifPicker() {
+        _state.update { it.copy(showGifPickerSheet = true) }
+        if (_state.value.gifSearchResults.isEmpty()) {
+            searchGifs("")
+        }
+    }
+
+    fun closeGifPicker() {
+        _state.update { it.copy(showGifPickerSheet = false) }
+    }
+
+    fun searchGifs(query: String) {
+        _state.update { it.copy(isSearchingGifs = true) }
+        viewModelScope.launch {
+            RustCordBridge.searchGifs(query)
+                .onSuccess { list ->
+                    _state.update { it.copy(gifSearchResults = list, isSearchingGifs = false) }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(isSearchingGifs = false, errorMessage = err.message) }
+                }
+        }
+    }
+
+    fun toggleFavoriteGif(gif: GifSearchResult) {
+        val cur = _state.value.favoriteGifs
+        val next = if (cur.any { it.url == gif.url }) {
+            cur.filterNot { it.url == gif.url }
+        } else {
+            listOf(gif) + cur
+        }
+        storage.saveFavoriteGifs(next)
+        _state.update { it.copy(favoriteGifs = next) }
+    }
+
+    fun fetchInvitePreview(code: String) {
+        val clean = code.trim()
+        if (clean.isBlank() || clean in _state.value.inviteCache) return
+        viewModelScope.launch {
+            RustCordBridge.getInvite(clean).onSuccess { info ->
+                _state.update { it.copy(inviteCache = it.inviteCache + (clean to info) + (info.code to info)) }
+            }
+        }
+    }
+
+    fun acceptInvite(code: String, onJoined: () -> Unit = {}) {
+        val clean = code.trim()
+        if (clean.isBlank()) return
+        viewModelScope.launch {
+            RustCordBridge.acceptInvite(clean)
+                .onSuccess { info ->
+                    _state.update {
+                        it.copy(
+                            showJoinServerDialog = false,
+                            inviteCache = it.inviteCache + (clean to info) + (info.code to info)
+                        )
+                    }
+                    showToast("Joined ${info.guildName}!")
+                    onJoined()
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(errorMessage = "Could not join invite: ${err.message}") }
+                }
+        }
+    }
+
+    fun createChannelInvite(channelId: String, maxAge: Int = 86400, maxUses: Int = 0) {
+        viewModelScope.launch {
+            RustCordBridge.createInvite(channelId, maxAge, maxUses)
+                .onSuccess { url ->
+                    _state.update { it.copy(lastCreatedInviteUrl = url) }
+                    showToast("Invite created: $url")
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(errorMessage = "Invite failed: ${err.message}") }
+                }
+        }
+    }
+
+    fun createGuildChannel(guildId: String, name: String, channelType: Int) {
+        val trimmed = name.trim()
+        if (trimmed.isBlank()) return
+        viewModelScope.launch {
+            RustCordBridge.createChannel(guildId, trimmed, channelType)
+                .onSuccess { ch ->
+                    _state.update { cur ->
+                        val existing = cur.guildChannels[guildId].orEmpty()
+                        val updated = if (existing.any { it.id == ch.id }) existing else existing + ch
+                        cur.copy(guildChannels = cur.guildChannels + (guildId to updated))
+                    }
+                    showToast("Created #${ch.displayName}")
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(errorMessage = "Create channel failed: ${err.message}") }
+                }
+        }
+    }
+
+    fun leaveGuild(guildId: String) {
+        viewModelScope.launch {
+            RustCordBridge.leaveGuild(guildId)
+                .onSuccess {
+                    _state.update { cur ->
+                        val remaining = cur.guilds.filterNot { it.id == guildId }
+                        val wasSelected = cur.selectedGuildId == guildId
+                        cur.copy(
+                            guilds = remaining,
+                            showServerInfoSheet = false,
+                            selectedGuildId = if (wasSelected) null else cur.selectedGuildId,
+                            selectedChannel = if (wasSelected) cur.dmChannels.firstOrNull() else cur.selectedChannel
+                        )
+                    }
+                    showToast("Left server.")
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(errorMessage = "Leave server failed: ${err.message}") }
+                }
+        }
+    }
+
+    fun kickMember(guildId: String, userId: String) {
+        viewModelScope.launch {
+            RustCordBridge.kickMember(guildId, userId)
+                .onSuccess { showToast("Member kicked.") }
+                .onFailure { err -> _state.update { it.copy(errorMessage = "Kick failed: ${err.message}") } }
+        }
+    }
+
+    fun banMember(guildId: String, userId: String, deleteSeconds: Int = 0) {
+        viewModelScope.launch {
+            RustCordBridge.banMember(guildId, userId, deleteSeconds)
+                .onSuccess { showToast("Member banned.") }
+                .onFailure { err -> _state.update { it.copy(errorMessage = "Ban failed: ${err.message}") } }
+        }
+    }
+
+    fun timeoutMember(guildId: String, userId: String, durationMinutes: Int?) {
+        val untilIso = durationMinutes?.let { mins ->
+            java.time.Instant.now().plusSeconds(mins.toLong() * 60L).toString()
+        }
+        viewModelScope.launch {
+            RustCordBridge.timeoutMember(guildId, userId, untilIso)
+                .onSuccess {
+                    showToast(if (durationMinutes != null) "Timed out for ${durationMinutes}m." else "Timeout removed.")
+                }
+                .onFailure { err -> _state.update { it.copy(errorMessage = "Timeout failed: ${err.message}") } }
+        }
+    }
+
+    fun setMemberNickname(guildId: String, userId: String, nick: String) {
+        viewModelScope.launch {
+            RustCordBridge.setMemberNick(guildId, userId, nick)
+                .onSuccess { showToast(if (nick.isBlank()) "Nickname reset." else "Nickname updated.") }
+                .onFailure { err -> _state.update { it.copy(errorMessage = "Nickname failed: ${err.message}") } }
+        }
+    }
+
+    fun setFriendNickname(userId: String, nick: String) {
+        val next = _state.value.friendNicknames.toMutableMap()
+        if (nick.isBlank()) next.remove(userId) else next[userId] = nick.trim()
+        storage.saveFriendNicknames(next)
+        _state.update { it.copy(friendNicknames = next) }
+        showToast(if (nick.isBlank()) "Friend nickname cleared." else "Saved local nickname.")
+    }
+
+    fun updateMyProfile(globalName: String, bio: String, pronouns: String, onDone: (Result<Unit>) -> Unit = {}) {
+        viewModelScope.launch {
+            val res = RustCordBridge.updateMyProfile(globalName, bio, pronouns)
+            res.onSuccess {
+                if (globalName.isNotBlank()) {
+                    _state.update { cur ->
+                        cur.copy(currentUser = cur.currentUser?.copy(globalName = globalName.trim()))
+                    }
+                }
+                showToast("Profile updated!")
+            }.onFailure { err ->
+                _state.update { it.copy(errorMessage = "Profile update failed: ${err.message}") }
+            }
+            onDone(res)
+        }
+    }
+
+    fun togglePinDm(channelId: String) {
+        val next = _state.value.pinnedDmIds.toMutableSet()
+        val pinned = if (channelId in next) { next.remove(channelId); false } else { next.add(channelId); true }
+        storage.setPinnedDmIds(next)
+        _state.update { it.copy(pinnedDmIds = next) }
+        showToast(if (pinned) "DM pinned to top." else "DM unpinned.")
+    }
+
+    fun toggleMuteGuild(guildId: String) {
+        val next = _state.value.mutedGuildIds.toMutableSet()
+        val muted = if (guildId in next) { next.remove(guildId); false } else { next.add(guildId); true }
+        storage.setMutedGuildIds(next)
+        _state.update { it.copy(mutedGuildIds = next) }
+        showToast(if (muted) "Server muted." else "Server unmuted.")
+    }
+
+    fun toggleFolderExpanded(folderId: String) {
+        val next = _state.value.expandedFolderIds.toMutableSet()
+        if (folderId in next) next.remove(folderId) else next.add(folderId)
+        _state.update { it.copy(expandedFolderIds = next) }
+    }
+
+    fun createServerFolder(name: String, colorHex: Long, guildIds: List<String>) {
+        if (name.isBlank() || guildIds.isEmpty()) return
+        val folder = ServerFolder(
+            id = java.util.UUID.randomUUID().toString().take(8),
+            name = name.trim(),
+            colorHex = colorHex,
+            guildIds = guildIds
+        )
+        val next = _state.value.serverFolders + folder
+        storage.saveServerFolders(next)
+        _state.update { it.copy(serverFolders = next, expandedFolderIds = it.expandedFolderIds + folder.id) }
+        showToast("Created folder '${folder.name}'.")
+    }
+
+    fun deleteServerFolder(folderId: String) {
+        val next = _state.value.serverFolders.filterNot { it.id == folderId }
+        storage.saveServerFolders(next)
+        _state.update { it.copy(serverFolders = next) }
+        showToast("Folder removed.")
     }
 
     fun exportSettingsJson(): String {

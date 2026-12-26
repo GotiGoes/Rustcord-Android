@@ -235,27 +235,28 @@ object DiscordParsers {
             )
         }
 
-    fun parseChannels(arr: JSONArray): List<DiscordChannel> =
-        (0 until arr.length()).map { i ->
-            val o = arr.getJSONObject(i)
-            val recArr = o.optJSONArray("recipients")
-            val recipients = if (recArr != null) {
-                (0 until recArr.length()).map { idx -> parseUser(recArr.getJSONObject(idx)) }
-            } else {
-                emptyList()
-            }
-            DiscordChannel(
-                id = o.optString("id"),
-                type = o.optInt("type", 0),
-                guildId = o.optStr("guild_id"),
-                name = o.optStr("name"),
-                topic = o.optStr("topic"),
-                position = o.optInt("position", 0),
-                parentId = o.optStr("parent_id"),
-                recipients = recipients,
-                messageCount = o.optInt("message_count", o.optInt("total_message_sent", 0))
-            )
+    fun parseChannel(o: JSONObject): DiscordChannel {
+        val recArr = o.optJSONArray("recipients")
+        val recipients = if (recArr != null) {
+            (0 until recArr.length()).map { idx -> parseUser(recArr.getJSONObject(idx)) }
+        } else {
+            emptyList()
         }
+        return DiscordChannel(
+            id = o.optString("id"),
+            type = o.optInt("type", 0),
+            guildId = o.optStr("guild_id"),
+            name = o.optStr("name"),
+            topic = o.optStr("topic"),
+            position = o.optInt("position", 0),
+            parentId = o.optStr("parent_id"),
+            recipients = recipients,
+            messageCount = o.optInt("message_count", o.optInt("total_message_sent", 0))
+        )
+    }
+
+    fun parseChannels(arr: JSONArray): List<DiscordChannel> =
+        (0 until arr.length()).map { i -> parseChannel(arr.getJSONObject(i)) }
 
     fun parseAttachments(attArr: JSONArray?): List<DiscordAttachment> {
         if (attArr == null) return emptyList()
@@ -529,6 +530,53 @@ object DiscordParsers {
         )
     }
 
+    fun parseInviteInfo(obj: JSONObject): DiscordInviteInfo {
+        val guild = obj.optJSONObject("guild")
+        val guildId = guild?.optString("id")?.takeIf { it.isNotBlank() }
+        val iconHash = guild?.optString("icon")?.takeIf { it.isNotBlank() && it != "null" }
+        val iconUrl = if (guildId != null && iconHash != null) {
+            "https://cdn.discordapp.com/icons/$guildId/$iconHash.png?size=128"
+        } else null
+        val ch = obj.optJSONObject("channel")
+        val inviter = obj.optJSONObject("inviter")
+        return DiscordInviteInfo(
+            code = obj.optString("code"),
+            guildId = guildId,
+            guildName = guild?.optString("name")?.takeIf { it.isNotBlank() } ?: "Discord Server",
+            guildIconUrl = iconUrl,
+            guildDescription = guild?.optString("description")?.takeIf { it.isNotBlank() && it != "null" },
+            channelName = ch?.optString("name")?.takeIf { it.isNotBlank() },
+            inviterName = inviter?.optString("global_name")?.takeIf { it.isNotBlank() && it != "null" }
+                ?: inviter?.optString("username")?.takeIf { it.isNotBlank() },
+            approximateMemberCount = obj.optInt("approximate_member_count", 0),
+            approximatePresenceCount = obj.optInt("approximate_presence_count", 0)
+        )
+    }
+
+    fun parseGifResults(raw: Any?): List<GifSearchResult> {
+        val arr = when (raw) {
+            is JSONArray -> raw
+            is JSONObject -> raw.optJSONArray("gifs") ?: raw.optJSONArray("results") ?: return emptyList()
+            else -> return emptyList()
+        }
+        val out = mutableListOf<GifSearchResult>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val url = o.optString("url").takeIf { it.isNotBlank() }
+                ?: o.optString("gif_src").takeIf { it.isNotBlank() }
+                ?: o.optString("src").takeIf { it.isNotBlank() }
+                ?: continue
+            val preview = o.optString("gif_src").takeIf { it.isNotBlank() }
+                ?: o.optString("preview").takeIf { it.isNotBlank() }
+                ?: o.optString("src").takeIf { it.isNotBlank() }
+                ?: url
+            val id = o.optString("id").takeIf { it.isNotBlank() } ?: url.hashCode().toString()
+            val title = o.optString("title").takeIf { it.isNotBlank() } ?: "GIF"
+            out.add(GifSearchResult(id = id, title = title, url = url, previewUrl = preview))
+        }
+        return out
+    }
+
     fun parseGuildCommands(o: JSONObject): List<SlashCommandItem> {
         val arr = o.optJSONArray("application_commands") ?: return emptyList()
         val apps = HashMap<String, String>()
@@ -641,4 +689,31 @@ data class SlashCommandItem(
     val description: String,
     val usage: String,
     val isBuiltIn: Boolean = false
+)
+
+
+data class DiscordInviteInfo(
+    val code: String,
+    val guildId: String?,
+    val guildName: String,
+    val guildIconUrl: String?,
+    val guildDescription: String?,
+    val channelName: String?,
+    val inviterName: String?,
+    val approximateMemberCount: Int,
+    val approximatePresenceCount: Int
+)
+
+data class GifSearchResult(
+    val id: String,
+    val title: String,
+    val url: String,
+    val previewUrl: String
+)
+
+data class ServerFolder(
+    val id: String,
+    val name: String,
+    val colorHex: Long,
+    val guildIds: List<String>
 )

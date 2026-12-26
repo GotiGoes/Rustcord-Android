@@ -10,7 +10,7 @@ mod voice_crypto;
 use gateway::GatewayCmd;
 use http::DiscordHttp;
 use jni::objects::{JByteArray, JClass, JString};
-use jni::sys::{jboolean, jbyteArray, jstring};
+use jni::sys::{jboolean, jbyteArray, jint, jstring};
 use voice::VoiceAudioHub;
 use jni::JNIEnv;
 use model::UiGatewayEvent;
@@ -917,4 +917,214 @@ pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativePollVideoF
     env.byte_array_from_slice(&packed)
         .map(|arr| arr.into_raw())
         .unwrap_or(std::ptr::null_mut())
+}
+
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeGetInvite(
+    mut env: JNIEnv,
+    _class: JClass,
+    code: JString,
+) -> jstring {
+    let c = get_string(&mut env, code);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.get_invite(&c))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeAcceptInvite(
+    mut env: JNIEnv,
+    _class: JClass,
+    code: JString,
+) -> jstring {
+    let c = get_string(&mut env, code);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.accept_invite(&c))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeCreateInvite(
+    mut env: JNIEnv,
+    _class: JClass,
+    channel_id: JString,
+    max_age: jint,
+    max_uses: jint,
+) -> jstring {
+    let cid = get_string(&mut env, channel_id);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.create_invite(&cid, max_age, max_uses))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeLeaveGuild(
+    mut env: JNIEnv,
+    _class: JClass,
+    guild_id: JString,
+) -> jstring {
+    let gid = get_string(&mut env, guild_id);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.leave_guild(&gid))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeCreateChannel(
+    mut env: JNIEnv,
+    _class: JClass,
+    guild_id: JString,
+    name: JString,
+    channel_type: jint,
+) -> jstring {
+    let gid = get_string(&mut env, guild_id);
+    let n = get_string(&mut env, name);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.create_channel(&gid, &n, channel_type))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeKickMember(
+    mut env: JNIEnv,
+    _class: JClass,
+    guild_id: JString,
+    user_id: JString,
+) -> jstring {
+    let gid = get_string(&mut env, guild_id);
+    let uid = get_string(&mut env, user_id);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.kick_member(&gid, &uid))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeBanMember(
+    mut env: JNIEnv,
+    _class: JClass,
+    guild_id: JString,
+    user_id: JString,
+    delete_seconds: jint,
+) -> jstring {
+    let gid = get_string(&mut env, guild_id);
+    let uid = get_string(&mut env, user_id);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.ban_member(&gid, &uid, delete_seconds))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeTimeoutMember(
+    mut env: JNIEnv,
+    _class: JClass,
+    guild_id: JString,
+    user_id: JString,
+    until_iso: JString,
+) -> jstring {
+    let gid = get_string(&mut env, guild_id);
+    let uid = get_string(&mut env, user_id);
+    let until = get_string(&mut env, until_iso);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.timeout_member(&gid, &uid, &until))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeSetMemberNick(
+    mut env: JNIEnv,
+    _class: JClass,
+    guild_id: JString,
+    user_id: JString,
+    nick: JString,
+) -> jstring {
+    let gid = get_string(&mut env, guild_id);
+    let uid = get_string(&mut env, user_id);
+    let n = get_string(&mut env, nick);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.set_member_nick(&gid, &uid, &n))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeUpdateMyProfile(
+    mut env: JNIEnv,
+    _class: JClass,
+    global_name: JString,
+    bio: JString,
+    pronouns: JString,
+) -> jstring {
+    let gn = get_string(&mut env, global_name);
+    let b = get_string(&mut env, bio);
+    let p = get_string(&mut env, pronouns);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.update_my_profile(&gn, &b, &p))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeSearchGifs(
+    mut env: JNIEnv,
+    _class: JClass,
+    query: JString,
+) -> jstring {
+    let q = get_string(&mut env, query);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.search_gifs(&q))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
 }

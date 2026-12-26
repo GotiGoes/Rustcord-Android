@@ -67,6 +67,17 @@ object RustCordBridge {
     @JvmStatic private external fun nativeStopScreenShare(streamKey: String)
     @JvmStatic private external fun nativeSendVideoH264(frameBytes: ByteArray)
     @JvmStatic private external fun nativePollVideoFrames(): ByteArray
+    @JvmStatic private external fun nativeGetInvite(code: String): String
+    @JvmStatic private external fun nativeAcceptInvite(code: String): String
+    @JvmStatic private external fun nativeCreateInvite(channelId: String, maxAge: Int, maxUses: Int): String
+    @JvmStatic private external fun nativeLeaveGuild(guildId: String): String
+    @JvmStatic private external fun nativeCreateChannel(guildId: String, name: String, channelType: Int): String
+    @JvmStatic private external fun nativeKickMember(guildId: String, userId: String): String
+    @JvmStatic private external fun nativeBanMember(guildId: String, userId: String, deleteSeconds: Int): String
+    @JvmStatic private external fun nativeTimeoutMember(guildId: String, userId: String, untilIso: String): String
+    @JvmStatic private external fun nativeSetMemberNick(guildId: String, userId: String, nick: String): String
+    @JvmStatic private external fun nativeUpdateMyProfile(globalName: String, bio: String, pronouns: String): String
+    @JvmStatic private external fun nativeSearchGifs(query: String): String
 
     private fun unwrapObject(raw: String): Result<JSONObject> = runCatching {
         val obj = JSONObject(raw)
@@ -308,4 +319,68 @@ object RustCordBridge {
     }
 
     fun pollVideoFrames(): ByteArray = nativePollVideoFrames()
+
+    suspend fun getInvite(code: String): Result<DiscordInviteInfo> = withContext(Dispatchers.IO) {
+        unwrapObject(nativeGetInvite(code)).map { DiscordParsers.parseInviteInfo(it) }
+    }
+
+    suspend fun acceptInvite(code: String): Result<DiscordInviteInfo> = withContext(Dispatchers.IO) {
+        unwrapObject(nativeAcceptInvite(code)).map { DiscordParsers.parseInviteInfo(it) }
+    }
+
+    suspend fun createInvite(channelId: String, maxAge: Int = 86400, maxUses: Int = 0): Result<String> =
+        withContext(Dispatchers.IO) {
+            unwrapObject(nativeCreateInvite(channelId, maxAge, maxUses)).map { obj ->
+                val code = obj.optString("code")
+                if (code.isBlank()) error("Invite code missing")
+                "https://discord.gg/$code"
+            }
+        }
+
+    suspend fun leaveGuild(guildId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        unwrapUnit(nativeLeaveGuild(guildId))
+    }
+
+    suspend fun createChannel(guildId: String, name: String, channelType: Int = 0): Result<DiscordChannel> =
+        withContext(Dispatchers.IO) {
+            unwrapObject(nativeCreateChannel(guildId, name, channelType)).map {
+                DiscordParsers.parseChannel(it)
+            }
+        }
+
+    suspend fun kickMember(guildId: String, userId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        unwrapUnit(nativeKickMember(guildId, userId))
+    }
+
+    suspend fun banMember(guildId: String, userId: String, deleteSeconds: Int = 0): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            unwrapUnit(nativeBanMember(guildId, userId, deleteSeconds))
+        }
+
+    suspend fun timeoutMember(guildId: String, userId: String, untilIso: String?): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            unwrapUnit(nativeTimeoutMember(guildId, userId, untilIso.orEmpty()))
+        }
+
+    suspend fun setMemberNick(guildId: String, userId: String, nick: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            unwrapUnit(nativeSetMemberNick(guildId, userId, nick))
+        }
+
+    suspend fun updateMyProfile(globalName: String, bio: String, pronouns: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            unwrapUnit(nativeUpdateMyProfile(globalName, bio, pronouns))
+        }
+
+    suspend fun searchGifs(query: String): Result<List<GifSearchResult>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val raw = nativeSearchGifs(query)
+            val root = org.json.JSONObject(raw)
+            if (!root.optBoolean("ok", false)) {
+                error(root.optString("error", "GIF search failed"))
+            }
+            val data = root.opt("data")
+            DiscordParsers.parseGifResults(data)
+        }
+    }
 }

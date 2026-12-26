@@ -934,6 +934,14 @@ fun UserProfileSheet(
     profile: DiscordUserProfile? = null,
     isLoadingProfile: Boolean = false,
     guildRoles: List<DiscordRole> = emptyList(),
+    guildId: String? = null,
+    currentUserId: String? = null,
+    localFriendNick: String = "",
+    onSaveFriendNick: (String) -> Unit = {},
+    onSetServerNick: (String, String, String) -> Unit = { _, _, _ -> },
+    onTimeoutMember: (String, String, Int?) -> Unit = { _, _, _ -> },
+    onKickMember: (String, String) -> Unit = { _, _ -> },
+    onBanMember: (String, String) -> Unit = { _, _ -> },
     streamerMode: Boolean = false
 ) {
     val palette = LocalRustCordPalette.current
@@ -1181,6 +1189,19 @@ fun UserProfileSheet(
                         }
                     }
                 }
+
+                Spacer(Modifier.height(14.dp))
+                MemberModerationSection(
+                    user = user,
+                    guildId = guildId,
+                    currentUserId = currentUserId,
+                    localFriendNick = localFriendNick,
+                    onSaveFriendNick = onSaveFriendNick,
+                    onSetServerNick = onSetServerNick,
+                    onTimeout = onTimeoutMember,
+                    onKick = onKickMember,
+                    onBan = onBanMember
+                )
 
                 Spacer(Modifier.height(16.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {

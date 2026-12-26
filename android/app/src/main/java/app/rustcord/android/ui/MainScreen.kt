@@ -58,7 +58,11 @@ import kotlinx.coroutines.withContext
 fun MainScreen(
     state: RustCordUiState,
     viewModel: RustCordViewModel,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onOpenServerInfo: () -> Unit = {},
+    onOpenJoinServer: () -> Unit = {},
+    onToggleFolderExpanded: (String) -> Unit = {},
+    onTogglePinDm: (String) -> Unit = {}
 ) {
     val palette = LocalRustCordPalette.current
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -338,7 +342,17 @@ fun MainScreen(
                     onOpenSettings = {
                         scope.launch { drawerState.close() }
                         onOpenSettings()
-                    }
+                    },
+                    onOpenServerInfo = {
+                        scope.launch { drawerState.close() }
+                        viewModel.openServerInfoSheet()
+                    },
+                    onOpenJoinServer = {
+                        scope.launch { drawerState.close() }
+                        viewModel.openJoinServerDialog()
+                    },
+                    onToggleFolderExpanded = { viewModel.toggleFolderExpanded(it) },
+                    onTogglePinDm = { viewModel.togglePinDm(it) }
                 )
             }
         }
@@ -554,6 +568,29 @@ fun MainScreen(
                     }
                 }
 
+                LaunchedEffect(state.toastBanner) {
+                    if (state.toastBanner != null) {
+                        kotlinx.coroutines.delay(3500L)
+                        viewModel.dismissToastBanner()
+                    }
+                }
+                state.toastBanner?.let { toastMsg ->
+                    Surface(
+                        color = LocalRustCordPalette.current.blurple.copy(alpha = 0.25f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                        ) {
+                            Text(toastMsg, color = LocalRustCordPalette.current.textPrimary, fontSize = 12.5.sp, modifier = Modifier.weight(1f))
+                            IconButton(onClick = { viewModel.dismissToastBanner() }, modifier = Modifier.size(24.dp)) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Dismiss", tint = LocalRustCordPalette.current.textSecondary, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+
                 AnimatedVisibility(visible = state.activeVoiceChannel != null) {
                     VoiceConnectedBanner(
                         state = state,
@@ -612,6 +649,11 @@ fun MainScreen(
                                 enabledPlugins = state.enabledPlugins,
                                 deletedMessageIds = state.deletedMessageIds,
                                 editedOriginals = state.editedOriginals,
+                                friendNicknames = state.friendNicknames,
+                                inviteCache = state.inviteCache,
+                                joinedGuildIds = state.guilds.map { it.id }.toSet(),
+                                onFetchInvite = { viewModel.fetchInvitePreview(it) },
+                                onAcceptInvite = { viewModel.acceptInvite(it) },
                                 isLoadingOlder = state.isLoadingOlder,
                                 onLoadOlder = { viewModel.loadOlderMessages() },
                                 onLongPressMessage = { selectedMessageForMenu = it },
@@ -1221,6 +1263,17 @@ fun MainScreen(
                                             )
                                         }
                                         IconButton(
+                                            onClick = { viewModel.openGifPicker() },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.GifBox,
+                                                contentDescription = "GIF Picker",
+                                                tint = LocalRustCordPalette.current.textMuted,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                        IconButton(
                                             onClick = {
                                                 showEmojiBar = !showEmojiBar
                                                 if (showEmojiBar) showFormatBar = false
@@ -1747,6 +1800,38 @@ fun MainScreen(
         )
     }
 
+    if (state.showServerInfoSheet) {
+        ServerInfoAndSettingsSheet(
+            state = state,
+            viewModel = viewModel,
+            onDismiss = { viewModel.closeServerInfoSheet() }
+        )
+    }
+
+    if (state.showJoinServerDialog) {
+        JoinServerAndFolderDialog(
+            state = state,
+            onDismiss = { viewModel.closeJoinServerDialog() },
+            onPreviewInvite = { viewModel.fetchInvitePreview(it) },
+            onAcceptInvite = { viewModel.acceptInvite(it) },
+            onCreateFolder = { name, color, gids -> viewModel.createServerFolder(name, color, gids) },
+            onDeleteFolder = { viewModel.deleteServerFolder(it) }
+        )
+    }
+
+    if (state.showGifPickerSheet) {
+        GifPickerSheet(
+            state = state,
+            onSearch = { viewModel.searchGifs(it) },
+            onSelectGif = { gif ->
+                viewModel.sendMessage(gif.url)
+                viewModel.closeGifPicker()
+            },
+            onToggleFavorite = { viewModel.toggleFavoriteGif(it) },
+            onDismiss = { viewModel.closeGifPicker() }
+        )
+    }
+
     state.inspectedUser?.let { profileUser ->
         UserProfileSheet(
             user = profileUser,
@@ -1755,6 +1840,14 @@ fun MainScreen(
             onMessageUser = { viewModel.startDmWithUser(it) },
             onMentionUser = { u -> appendToComposer("<@${u.id}> ") },
             profile = state.inspectedProfile,
+            guildId = state.selectedGuildId,
+            currentUserId = state.currentUser?.id,
+            localFriendNick = state.friendNicknames[profileUser.id].orEmpty(),
+            onSaveFriendNick = { nick -> viewModel.setFriendNickname(profileUser.id, nick) },
+            onSetServerNick = { gid, uid, nick -> viewModel.setMemberNickname(gid, uid, nick) },
+            onTimeoutMember = { gid, uid, mins -> viewModel.timeoutMember(gid, uid, mins) },
+            onKickMember = { gid, uid -> viewModel.kickMember(gid, uid) },
+            onBanMember = { gid, uid -> viewModel.banMember(gid, uid) },
             isLoadingProfile = state.isLoadingProfile,
             guildRoles = state.selectedGuildId?.let { state.guildRoles[it] }.orEmpty(),
             streamerMode = state.streamerMode
@@ -1968,7 +2061,49 @@ private fun DiscordDrawerContent(
                         modifier = Modifier.width(32.dp)
                     )
                 }
-                items(state.guilds, key = { it.id }) { guild ->
+                val folderedIds = state.serverFolders.flatMap { it.guildIds }.toSet()
+                state.serverFolders.forEach { folder ->
+                    val expanded = folder.id in state.expandedFolderIds
+                    item(key = "folder_${folder.id}") {
+                        ServerRailItem(
+                            selected = expanded,
+                            onClick = { onToggleFolderExpanded(folder.id) }
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color(folder.colorHex).copy(alpha = 0.28f))
+                            ) {
+                                Icon(
+                                    if (expanded) Icons.Rounded.FolderOpen else Icons.Rounded.Folder,
+                                    contentDescription = folder.name,
+                                    tint = Color(folder.colorHex),
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                    }
+                    if (expanded) {
+                        val fGuilds = state.guilds.filter { it.id in folder.guildIds }
+                        items(fGuilds, key = { "fg_${folder.id}_${it.id}" }) { guild ->
+                            val selected = state.selectedGuildId == guild.id
+                            ServerRailItem(selected = selected, onClick = { onSelectGuild(guild.id) }) {
+                                if (guild.iconUrl != null) {
+                                    AsyncImage(
+                                        model = guild.iconUrl,
+                                        contentDescription = guild.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Text(guild.initials, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+                items(state.guilds.filterNot { it.id in folderedIds }, key = { it.id }) { guild ->
                     val selected = state.selectedGuildId == guild.id
                     ServerRailItem(selected = selected, onClick = { onSelectGuild(guild.id) }) {
                         if (guild.iconUrl != null) {
@@ -1990,6 +2125,16 @@ private fun DiscordDrawerContent(
                         }
                     }
                 }
+                item(key = "join_server_btn") {
+                    ServerRailItem(selected = false, onClick = onOpenJoinServer) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.fillMaxSize().background(LocalRustCordPalette.current.online.copy(alpha = 0.22f))
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = "Join Server or Folders", tint = LocalRustCordPalette.current.online)
+                        }
+                    }
+                }
             }
 
             // Right Channel List
@@ -2003,15 +2148,42 @@ private fun DiscordDrawerContent(
                     state.guilds.firstOrNull { it.id == gid }?.name
                 } ?: "Direct Messages"
 
-                Text(
-                    text = headerTitle,
-                    color = LocalRustCordPalette.current.textPrimary,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
-                )
+                val isGuildSelected = state.selectedGuildId != null
+                val isGuildMuted = state.selectedGuildId != null && state.selectedGuildId in state.mutedGuildIds
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (isGuildSelected) Modifier.clickable(onClick = onOpenServerInfo) else Modifier)
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                ) {
+                    Text(
+                        text = headerTitle,
+                        color = LocalRustCordPalette.current.textPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (isGuildMuted) {
+                        Icon(
+                            Icons.Rounded.NotificationsOff,
+                            contentDescription = "Server Muted",
+                            tint = LocalRustCordPalette.current.textMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    if (isGuildSelected) {
+                        Icon(
+                            Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "Server Settings",
+                            tint = LocalRustCordPalette.current.textSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = LocalRustCordPalette.current.inputBg,
@@ -2052,11 +2224,16 @@ private fun DiscordDrawerContent(
                         )
                     }
                 } else {
-                    val visibleChannels = remember(state.activeChannels, state.collapsedCategoryIds, state.selectedChannel?.id) {
-                        state.activeChannels.filter { ch ->
+                    val visibleChannels = remember(state.activeChannels, state.collapsedCategoryIds, state.selectedChannel?.id, state.selectedGuildId, state.pinnedDmIds) {
+                        val filtered = state.activeChannels.filter { ch ->
                             if (ch.isCategory) true
                             else if (ch.parentId == null) true
                             else ch.parentId !in state.collapsedCategoryIds || ch.id == state.selectedChannel?.id
+                        }
+                        if (state.selectedGuildId == null && state.pinnedDmIds.isNotEmpty()) {
+                            filtered.sortedByDescending { it.id in state.pinnedDmIds }
+                        } else {
+                            filtered
                         }
                     }
 
@@ -2212,6 +2389,12 @@ private fun DiscordDrawerContent(
                                 val selected = state.selectedChannel?.id == ch.id
                                 val unread = ch.id in state.unreadChannelIds
                                 val isDm = ch.type == 1 || ch.type == 3
+                                val isPinnedDm = isDm && ch.id in state.pinnedDmIds
+                                val dmLabel = if (isDm && ch.recipients.size == 1) {
+                                    state.friendNicknames[ch.recipients.first().id]?.takeIf { it.isNotBlank() } ?: ch.displayName
+                                } else {
+                                    ch.displayName
+                                }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
@@ -2221,7 +2404,7 @@ private fun DiscordDrawerContent(
                                         .combinedClickable(
                                             enabled = ch.isTextLike || ch.isVoice || ch.isForum,
                                             onClick = { onSelectChannel(ch) },
-                                            onLongClick = { onToggleFavorite(ch) }
+                                            onLongClick = { if (isDm) onTogglePinDm(ch.id) else onToggleFavorite(ch) }
                                         )
                                         .padding(horizontal = 10.dp, vertical = 8.dp)
                                 ) {
@@ -2242,7 +2425,7 @@ private fun DiscordDrawerContent(
                                     }
                                     Spacer(Modifier.width(10.dp))
                                     Text(
-                                        text = ch.displayName,
+                                        text = dmLabel,
                                         color = when {
                                             selected || unread -> LocalRustCordPalette.current.textPrimary
                                             ch.isVoice -> LocalRustCordPalette.current.textMuted
@@ -2254,6 +2437,14 @@ private fun DiscordDrawerContent(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
+                                    if (isPinnedDm) {
+                                        Icon(
+                                            Icons.Rounded.PushPin,
+                                            contentDescription = "Pinned DM",
+                                            tint = LocalRustCordPalette.current.blurple,
+                                            modifier = Modifier.size(14.dp).padding(end = 2.dp)
+                                        )
+                                    }
                                     if (ch.id in favIds) {
                                         Icon(
                                             Icons.Rounded.Star,
@@ -2443,6 +2634,11 @@ private fun MessageFeed(
     enabledPlugins: Set<String> = emptySet(),
     deletedMessageIds: Set<String> = emptySet(),
     editedOriginals: Map<String, String> = emptyMap(),
+    friendNicknames: Map<String, String> = emptyMap(),
+    inviteCache: Map<String, DiscordInviteInfo> = emptyMap(),
+    joinedGuildIds: Set<String> = emptySet(),
+    onFetchInvite: (String) -> Unit = {},
+    onAcceptInvite: (String) -> Unit = {},
     isLoadingOlder: Boolean,
     onLoadOlder: () -> Unit,
     onLongPressMessage: (DiscordMessage) -> Unit,
@@ -2577,6 +2773,11 @@ private fun MessageFeed(
                 enabledPlugins = enabledPlugins,
                 isDeletedLogged = msg.id in deletedMessageIds,
                 editedOriginalText = editedOriginals[msg.id],
+                friendNicknames = friendNicknames,
+                inviteCache = inviteCache,
+                joinedGuildIds = joinedGuildIds,
+                onFetchInvite = onFetchInvite,
+                onAcceptInvite = onAcceptInvite,
                 onLongPress = { onLongPressMessage(msg) },
                 onToggleReaction = { onToggleReaction(msg, it) },
                 onVotePoll = { aid, voted -> onVotePoll(msg, aid, voted) },
@@ -2643,6 +2844,11 @@ private fun MessageRow(
     enabledPlugins: Set<String> = emptySet(),
     isDeletedLogged: Boolean = false,
     editedOriginalText: String? = null,
+    friendNicknames: Map<String, String> = emptyMap(),
+    inviteCache: Map<String, DiscordInviteInfo> = emptyMap(),
+    joinedGuildIds: Set<String> = emptySet(),
+    onFetchInvite: (String) -> Unit = {},
+    onAcceptInvite: (String) -> Unit = {},
     onLongPress: () -> Unit,
     onToggleReaction: (DiscordReaction) -> Unit,
     onVotePoll: (Int, Boolean) -> Unit,
@@ -2724,7 +2930,7 @@ private fun MessageRow(
             Column(modifier = Modifier.weight(1f)) {
                 if (!grouped) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        val displayLabel = message.memberNick?.takeIf { it.isNotBlank() } ?: message.author.displayName
+                        val displayLabel = friendNicknames[message.author.id]?.takeIf { it.isNotBlank() } ?: message.memberNick?.takeIf { it.isNotBlank() } ?: message.author.displayName
                         val showRoleDot = authorRoleColor != null && (
                             roleColorMode == "dot" || roleColorMode == "both" || RencordRegistry.BETTER_ROLE_DOT in enabledPlugins
                         )
@@ -2861,6 +3067,18 @@ private fun MessageRow(
                     PollCard(
                         poll = poll,
                         onVote = onVotePoll
+                    )
+                }
+
+                val inviteCodes = remember(message.content) { extractInviteCodes(message.content) }
+                inviteCodes.forEach { invCode ->
+                    val invInfo = inviteCache[invCode]
+                    InlineInviteCard(
+                        code = invCode,
+                        info = invInfo,
+                        alreadyInGuild = invInfo?.guildId != null && invInfo.guildId in joinedGuildIds,
+                        onRequestFetch = onFetchInvite,
+                        onJoin = onAcceptInvite
                     )
                 }
 
