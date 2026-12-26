@@ -332,13 +332,23 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         isAppInForeground = inForeground
     }
 
-    fun handleNotificationChannelTap(channelId: String, guildId: String? = null) {
+    private var pendingNotificationMessageId: String? = null
+
+    fun handleNotificationChannelTap(channelId: String, guildId: String? = null, messageId: String? = null) {
         if (channelId.isBlank()) return
+        pendingNotificationMessageId = messageId
         if (dataLoaded) {
-            jumpToChannelById(channelId, guildId)
+            openNotificationTarget(channelId, guildId)
         } else {
             pendingNotificationTarget = channelId to guildId
         }
+    }
+
+    private fun openNotificationTarget(channelId: String, guildId: String?) {
+        val messageId = pendingNotificationMessageId
+        pendingNotificationMessageId = null
+        if (messageId != null) jumpToMessage(channelId, guildId, messageId)
+        else jumpToChannelById(channelId, guildId)
     }
 
     private fun cancelAllScheduledJobs() {
@@ -685,7 +695,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
             val pendingNotif = pendingNotificationTarget
             if (pendingNotif != null) {
                 pendingNotificationTarget = null
-                jumpToChannelById(pendingNotif.first, pendingNotif.second)
+                openNotificationTarget(pendingNotif.first, pendingNotif.second)
                 return@launch
             }
 
@@ -927,7 +937,36 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
 
     fun jumpToMessage(channelId: String, guildId: String?, messageId: String) {
         pendingJump = channelId to messageId
-        jumpToChannelById(channelId, guildId)
+        // The open channel may be a thread, which the channel lists don't hold.
+        val open = _state.value.selectedChannel?.takeIf { it.id == channelId }
+        if (open != null) selectChannel(open) else jumpToChannelById(channelId, guildId)
+    }
+
+    private var newerJob: Job? = null
+
+    fun loadNewerMessages() {
+        val s = _state.value
+        val channelId = s.selectedChannel?.id ?: return
+        val newest = s.messages.lastOrNull()?.id ?: return
+        if (!s.viewingHistory || newerJob?.isActive == true) return
+        newerJob = viewModelScope.launch {
+            RustCordBridge.listApi("/channels/$channelId/messages?after=$newest&limit=50")
+                .onSuccess { arr ->
+                    val newer = DiscordParsers.parseMessages(arr).sortedBy { it.id.toLongOrNull() ?: 0L }
+                    newer.forEach { rememberUser(it.author) }
+                    val cur = _state.value
+                    // Ignore the answer if the user moved on while it loaded.
+                    if (cur.selectedChannel?.id != channelId || cur.messages.lastOrNull()?.id != newest) return@onSuccess
+                    val merged = cur.messages + newer
+                    val atEnd = newer.size < 50
+                    if (atEnd) {
+                        messageCache[channelId] = merged
+                        markRead(channelId, merged.lastOrNull()?.id)
+                    }
+                    _state.update { it.copy(messages = merged, viewingHistory = !atEnd) }
+                }
+                .onFailure { err -> _state.update { it.copy(errorMessage = err.message) } }
+        }
     }
 
     /** Marks this message and everything after it as unread, on all your devices. */

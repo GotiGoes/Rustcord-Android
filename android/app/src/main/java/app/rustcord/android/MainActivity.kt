@@ -138,7 +138,9 @@ class MainActivity : ComponentActivity() {
             val openGuildId = intent.getStringExtra("open_guild_id")
             intent.removeExtra("open_channel_id")
             intent.removeExtra("open_guild_id")
-            vm.handleNotificationChannelTap(openChannelId, openGuildId)
+            val openMessageId = intent.getStringExtra("open_message_id")
+            intent.removeExtra("open_message_id")
+            vm.handleNotificationChannelTap(openChannelId, openGuildId, openMessageId)
             return
         }
         if (intent.action == Intent.ACTION_SEND) {

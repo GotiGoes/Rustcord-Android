@@ -81,6 +81,7 @@ object NotificationHelper {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra("open_channel_id", reminder.channelId)
             reminder.guildId?.let { putExtra("open_guild_id", it) }
+            putExtra("open_message_id", reminder.messageId)
         }
         val pi = PendingIntent.getActivity(
             context,

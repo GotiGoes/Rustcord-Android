@@ -965,7 +965,9 @@ fun UserProfileSheet(
     streamerMode: Boolean = false,
     onToggleMemberRole: (guildId: String, userId: String, roleId: String, assigned: Boolean) -> Unit = { _, _, _, _ -> },
     mutualServerNames: List<String> = emptyList(),
-    onOpenUser: (DiscordUser) -> Unit = {}
+    onOpenUser: (DiscordUser) -> Unit = {},
+    customStatus: String = "",
+    onEditProfile: () -> Unit = {}
 ) {
     val palette = LocalRustCordPalette.current
     val clipboard = LocalClipboardManager.current
@@ -993,7 +995,7 @@ fun UserProfileSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 580.dp)
+                .heightIn(max = 720.dp)
                 .verticalScroll(rememberScrollState())
                 .padding(bottom = 28.dp)
         ) {
@@ -1095,6 +1097,28 @@ fun UserProfileSheet(
                             }
                         }
                     }
+                }
+
+                if (customStatus.isNotBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Surface(shape = RoundedCornerShape(14.dp), color = palette.chatBg) {
+                        Text(customStatus, color = palette.textPrimary, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
+                    }
+                }
+                if (isSelf) {
+                    Spacer(Modifier.height(12.dp))
+                    Button(onClick = onEditProfile, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        Text("Edit Profile")
+                    }
+                }
+                user.id.toLongOrNull()?.let { snowflake ->
+                    // Discord IDs start with milliseconds since 2015-01-01.
+                    val joined = java.time.Instant.ofEpochMilli((snowflake shr 22) + 1_420_070_400_000L)
+                        .atZone(java.time.ZoneId.systemDefault())
+                        .format(java.time.format.DateTimeFormatter.ofPattern("MMM d, yyyy"))
+                    Spacer(Modifier.height(10.dp))
+                    Text("MEMBER SINCE", color = palette.textMuted, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                    Text(joined, color = palette.textPrimary, fontSize = 13.5.sp)
                 }
 
                 // Badges

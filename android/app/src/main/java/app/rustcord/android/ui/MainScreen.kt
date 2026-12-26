@@ -392,6 +392,7 @@ fun MainScreen(
                         scope.launch { drawerState.close() }
                         viewModel.openAccountSwitcher()
                     },
+                    onOpenProfile = { state.currentUser?.let { viewModel.inspectUser(it) } },
                     onOpenSettings = {
                         scope.launch { drawerState.close() }
                         onOpenSettings()
@@ -823,6 +824,10 @@ fun MainScreen(
                                 highlightMessageId = state.highlightMessageId,
                                 viewingHistory = state.viewingHistory,
                                 onJumpToPresent = { viewModel.refreshChannel() },
+                                onJumpToMessage = { id ->
+                                    state.selectedChannel?.let { viewModel.jumpToMessage(it.id, it.guildId, id) }
+                                },
+                                onLoadNewer = { viewModel.loadNewerMessages() },
                                 friendNicknames = state.friendNicknames,
                                 inviteCache = state.inviteCache,
                                 joinedGuildIds = state.guilds.map { it.id }.toSet(),
@@ -2150,6 +2155,11 @@ fun MainScreen(
                 .mapNotNull { id -> state.guilds.firstOrNull { it.id == id }?.name },
             onOpenUser = { viewModel.inspectUser(it) },
             currentUserId = state.currentUser?.id,
+            customStatus = if (profileUser.id == state.currentUser?.id) state.customStatusText else "",
+            onEditProfile = {
+                viewModel.closeUserProfile()
+                onOpenSettings()
+            },
             localFriendNick = state.friendNicknames[profileUser.id].orEmpty(),
             onSaveFriendNick = { nick -> viewModel.setFriendNickname(profileUser.id, nick) },
             onSetServerNick = { gid, uid, nick -> viewModel.setMemberNickname(gid, uid, nick) },
@@ -2477,6 +2487,7 @@ private fun DiscordDrawerContent(
     onRemoveFavorite: (String) -> Unit,
     onOpenAccountSwitcher: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenProfile: () -> Unit = {},
     onOpenServerInfo: () -> Unit = {},
     onOpenJoinServer: () -> Unit = {},
     onToggleFolderExpanded: (String) -> Unit = {},
@@ -3042,7 +3053,7 @@ private fun DiscordDrawerContent(
                     )
                 }
                 Spacer(Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f).clickable(onClick = onOpenProfile)) {
                     Text(
                         text = state.currentUser?.displayName ?: "User",
                         color = LocalRustCordPalette.current.textPrimary,
@@ -3096,6 +3107,8 @@ private fun MessageFeed(
     highlightMessageId: String? = null,
     viewingHistory: Boolean = false,
     onJumpToPresent: () -> Unit = {},
+    onJumpToMessage: (String) -> Unit = {},
+    onLoadNewer: () -> Unit = {},
     friendNicknames: Map<String, String> = emptyMap(),
     inviteCache: Map<String, DiscordInviteInfo> = emptyMap(),
     joinedGuildIds: Set<String> = emptySet(),
@@ -3122,16 +3135,23 @@ private fun MessageFeed(
         }
     }
 
+    // A reply target that is already loaded is scrolled to without refetching.
+    var tappedId by remember(channelId) { mutableStateOf<String?>(null) }
+    var wasHistory by remember(channelId) { mutableStateOf(false) }
+
     var prevSize by remember(channelId, highlightMessageId) { mutableIntStateOf(0) }
     var prevFirstId by remember(channelId, highlightMessageId) { mutableStateOf<String?>(null) }
     var prevLastId by remember(channelId, highlightMessageId) { mutableStateOf<String?>(null) }
 
     // Preserve scroll position when older messages are prepended, jump to bottom on initial load
-    LaunchedEffect(channelId, messages.size, messages.firstOrNull()?.id, messages.lastOrNull()?.id) {
+    LaunchedEffect(channelId, messages.size, messages.firstOrNull()?.id, messages.lastOrNull()?.id, viewingHistory) {
         val currFirst = messages.firstOrNull()?.id
         val currLast = messages.lastOrNull()?.id
+        val leftHistory = wasHistory && !viewingHistory
         when {
             messages.isEmpty() -> {}
+            // "Jump to present" swapped in a different window.
+            leftHistory && messages.none { it.id == prevFirstId } -> listState.scrollToItem(messages.size)
             prevSize == 0 -> {
                 val target = messages.indexOfFirst { it.id == highlightMessageId }
                 // +1 skips the "load older" row.
@@ -3144,13 +3164,15 @@ private fun MessageFeed(
                     scrollOffset = listState.firstVisibleItemScrollOffset
                 )
             }
-            currLast != prevLastId && listState.firstVisibleItemIndex >= (prevSize - 12).coerceAtLeast(0) -> {
+            !viewingHistory && !wasHistory && currLast != prevLastId &&
+                listState.firstVisibleItemIndex >= (prevSize - 12).coerceAtLeast(0) -> {
                 listState.animateScrollToItem(messages.size)
             }
         }
         prevSize = messages.size
         prevFirstId = currFirst
         prevLastId = currLast
+        if (messages.isNotEmpty()) wasHistory = viewingHistory
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -3222,7 +3244,7 @@ private fun MessageFeed(
                 null
             }
             Box(
-                modifier = if (msg.id == highlightMessageId) {
+                modifier = if (msg.id == (tappedId ?: highlightMessageId)) {
                     Modifier.background(LocalRustCordPalette.current.blurple.copy(alpha = 0.16f))
                 } else Modifier
             ) {
@@ -3245,6 +3267,16 @@ private fun MessageFeed(
                 enabledPlugins = enabledPlugins,
                 roleLookup = roleLookup,
                 onReply = { onReplyMessage(msg) },
+                onJumpToReply = { refId ->
+                    val index = messages.indexOfFirst { it.id == refId }
+                    if (index >= 0) {
+                        tappedId = refId
+                        scope.launch { listState.animateScrollToItem(index + 1) }
+                    } else {
+                        tappedId = null
+                        onJumpToMessage(refId)
+                    }
+                },
                 onAddReaction = { onAddReactionTo(msg) },
                 isDeletedLogged = msg.id in deletedMessageIds,
                 previousVersions = editHistory[msg.id].orEmpty(),
@@ -3260,6 +3292,13 @@ private fun MessageFeed(
                 onVideoClick = onVideoClick,
                 onUserClick = onUserClick
             )
+            }
+        }
+        if (viewingHistory) {
+            item(key = "load_newer") {
+                Box(Modifier.fillMaxWidth().padding(bottom = 48.dp), contentAlignment = Alignment.Center) {
+                    TextButton(onClick = onLoadNewer) { Text("Load newer messages", fontSize = 12.sp) }
+                }
             }
         }
     }
@@ -3338,6 +3377,7 @@ private fun MessageRow(
     onUserClick: (DiscordUser) -> Unit,
     roleLookup: RoleLookup = emptyMap(),
     onReply: () -> Unit = {},
+    onJumpToReply: (String) -> Unit = {},
     onAddReaction: () -> Unit = {}
 ) {
     val haptics = LocalHapticFeedback.current
@@ -3387,7 +3427,9 @@ private fun MessageRow(
         message.referencedMessage?.let { ref ->
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(start = if (compactMode) 0.dp else 16.dp, bottom = 2.dp)
+                modifier = Modifier
+                    .clickable { onJumpToReply(ref.id) }
+                    .padding(start = if (compactMode) 0.dp else 16.dp, bottom = 2.dp)
             ) {
                 ReplySpine()
                 Spacer(Modifier.width(4.dp))

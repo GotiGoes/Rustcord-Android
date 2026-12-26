@@ -688,6 +688,7 @@ private fun SettingsHomeHub(
                         title = plugin.name,
                         subtitle = plugin.description,
                         badge = if (enabled) "ON" else "OFF",
+                        showSubtitle = true,
                         onClick = { onOpenPluginSearch(plugin.name) }
                     )
                     if (idx < pluginMatches.lastIndex) {
@@ -761,6 +762,11 @@ private fun AccountSettingsPage(
                 }
             }
         }
+    }
+
+    if (!state.streamerMode) {
+        SettingsSectionHeader("DEVICES")
+        SettingsCard { DevicesList(me?.id, state.use24HourTime) }
     }
 
     SettingsSectionHeader("SESSION")
@@ -1965,6 +1971,7 @@ private fun SettingsNavRow(
     title: String,
     subtitle: String,
     badge: String? = null,
+    showSubtitle: Boolean = false,
     onClick: () -> Unit
 ) {
     val palette = LocalRustCordPalette.current
@@ -1973,21 +1980,13 @@ private fun SettingsNavRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .padding(horizontal = 16.dp, vertical = 17.dp)
     ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(34.dp)
-                .clip(RoundedCornerShape(if (palette.uiTheme == "pill") 17.dp else 9.dp))
-                .background(palette.elevatedBg)
-        ) {
-            Icon(icon, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(18.dp))
-        }
-        Spacer(Modifier.width(12.dp))
+        Icon(icon, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(24.dp))
+        Spacer(Modifier.width(18.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(title, color = palette.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-            Text(subtitle, color = palette.textMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, color = palette.textPrimary, fontWeight = FontWeight.Medium, fontSize = 16.sp)
+            if (showSubtitle) Text(subtitle, color = palette.textMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (!badge.isNullOrBlank()) {
             Spacer(Modifier.width(8.dp))

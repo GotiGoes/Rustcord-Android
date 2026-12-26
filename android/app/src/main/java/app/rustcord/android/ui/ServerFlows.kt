@@ -1,6 +1,21 @@
 package app.rustcord.android.ui
 
 import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -57,22 +72,7 @@ private fun DiscoverDialog(onJoined: () -> Unit) {
     }
     LaunchedEffect(Unit) { search() }
 
-    AlertDialog(
-        onDismissRequest = { ServerFlows.discover = false },
-        title = { Text("Discover servers") },
-        text = {
-            Column(Modifier.heightIn(max = 420.dp)) {
-                OutlinedTextField(query, { query = it }, singleLine = true, label = { Text("Search") })
-                TextButton(onClick = { handOff = null; search() }) { Text("Search") }
-                status?.let { Text(it) }
-                handOff?.let { url ->
-                    TextButton(onClick = { runCatching { uri.openUri(url) } }) { Text("Open Discord") }
-                }
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                guilds.forEach { g ->
-                    Text(g.optString("name"), style = MaterialTheme.typography.titleSmall)
-                    Text(g.optString("description").takeIf { it != "null" }.orEmpty(), maxLines = 2)
-                    TextButton(enabled = !joining, onClick = {
+    fun join(g: JSONObject) {
                         joining = true
                         status = "Joining ${g.optString("name")}…"
                         scope.launch {
@@ -95,13 +95,91 @@ private fun DiscoverDialog(onJoined: () -> Unit) {
                                 }
                             joining = false
                         }
-                    }) { Text("Join") }
+    }
+
+    val palette = LocalRustCordPalette.current
+    Dialog(
+        onDismissRequest = { ServerFlows.discover = false },
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(Modifier.fillMaxSize(), color = palette.chatBg) {
+            Column(Modifier.systemBarsPadding().padding(horizontal = 16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Servers", color = palette.textPrimary, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { ServerFlows.discover = false }) { Text("Close") }
                 }
+                OutlinedTextField(
+                    query, { query = it }, singleLine = true,
+                    placeholder = { Text("Search communities") },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { handOff = null; search() }),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                status?.let { Text(it, color = palette.textSecondary, modifier = Modifier.padding(vertical = 6.dp)) }
+                handOff?.let { url ->
+                    TextButton(onClick = { runCatching { uri.openUri(url) } }) { Text("Open Discord") }
+                }
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    contentPadding = PaddingValues(vertical = 12.dp)
+                ) {
+                    items(guilds) { g -> DiscoverCard(g, enabled = !joining) { join(g) } }
                 }
             }
-        },
-        confirmButton = { TextButton(onClick = { ServerFlows.discover = false }) { Text("Close") } }
-    )
+        }
+    }
+}
+
+private fun JSONObject.text(key: String): String = if (isNull(key)) "" else optString(key)
+
+@Composable
+private fun DiscoverCard(g: JSONObject, enabled: Boolean, onJoin: () -> Unit) {
+    val palette = LocalRustCordPalette.current
+    val id = g.text("id")
+    val splash = g.text("discovery_splash")
+    val banner = g.text("banner")
+    val icon = g.text("icon")
+    val art = when {
+        splash.isNotBlank() -> "https://cdn.discordapp.com/discovery-splashes/$id/$splash.jpg?size=600"
+        banner.isNotBlank() -> "https://cdn.discordapp.com/banners/$id/$banner.png?size=600"
+        else -> null
+    }
+    Surface(shape = RoundedCornerShape(16.dp), color = palette.sidebarBg, modifier = Modifier.fillMaxWidth()) {
+        Column {
+            Box(Modifier.fillMaxWidth().height(110.dp).background(palette.elevatedBg)) {
+                if (art != null) AsyncImage(art, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            }
+            Column(Modifier.padding(14.dp)) {
+                if (icon.isNotBlank()) {
+                    AsyncImage(
+                        "https://cdn.discordapp.com/icons/$id/$icon.png?size=128", null,
+                        Modifier.size(52.dp).clip(RoundedCornerShape(14.dp))
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val features = g.optJSONArray("features")?.toString().orEmpty()
+                    if ("VERIFIED" in features || "PARTNERED" in features) {
+                        Icon(Icons.Rounded.Verified, "Verified or partnered", tint = palette.online, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(g.text("name"), color = palette.textPrimary, style = MaterialTheme.typography.titleMedium)
+                }
+                Text(g.text("description"), color = palette.textSecondary, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                Text(
+                    "● %,d Online   ● %,d Members".format(
+                        g.optInt("approximate_presence_count"), g.optInt("approximate_member_count")
+                    ),
+                    color = palette.textMuted,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+                Button(onClick = onJoin, enabled = enabled, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    Text("Join")
+                }
+            }
+        }
+    }
 }
 
 @Composable

@@ -3,6 +3,17 @@
 Compared against desktop RustCord's README and source. "Missing" means not found on Android; some
 items were checked only by searching the code, so verify before planning work on them.
 
+## Added in 1.27.0 (UI)
+- Full-screen Discover with server cards
+- Own profile from the user bar, with status, Edit Profile and Member Since
+- Simpler Settings rows
+
+## Added in 1.26.0
+- Tap a reply preview to jump to the original message
+- Load newer messages while reading older history
+- Reminder notifications open the exact message
+- Settings → My Account lists signed-in devices
+
 ## Added in 1.25.0
 - Mark Unread
 - Jump to the exact message from search, pins and Inbox
@@ -44,7 +55,6 @@ items were checked only by searching the code, so verify before planning work on
 
 ## Still missing
 Needs Rust core / JNI work:
-- Devices/sessions list
 - Data needed by plugins: ShowTimeoutDuration, ForceOwnerCrown, StaffTag, ServerDetails,
   PlatformIndicators, MessageLatency, BetterNsfwTag, ShowHiddenChannels
 
