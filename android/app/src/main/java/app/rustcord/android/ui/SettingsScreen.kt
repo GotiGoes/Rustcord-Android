@@ -1668,6 +1668,7 @@ private fun SystemBackupSettingsPage(
             ConnectionStatus.CONNECTING -> "Connecting..."
             ConnectionStatus.RECONNECTING -> "Reconnecting..."
             ConnectionStatus.DISCONNECTED -> "Disconnected"
+            ConnectionStatus.AUTH_FAILED -> "Authentication Failed"
         }
         val gwColor = if (state.connectionStatus == ConnectionStatus.CONNECTED) palette.online else palette.idle
         SettingsInfoRow("Gateway Status", gwLabel, valueColor = gwColor)
