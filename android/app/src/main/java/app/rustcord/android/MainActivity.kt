@@ -75,36 +75,40 @@ class MainActivity : ComponentActivity() {
                 saturation = uiState.saturation,
                 highContrast = uiState.highContrast
             ) {
-                when {
-                    !uiState.isLoggedIn -> {
-                        showSettings = false
-                        LoginScreen(
-                            isConnecting = uiState.isConnecting,
-                            hasSavedToken = uiState.hasSavedToken,
-                            errorMessage = uiState.errorMessage,
-                            onLogin = { vm.login(it) },
-                            onRetrySavedLogin = { vm.retrySavedLogin() }
-                        )
-                    }
-                    showSettings -> {
-                        BackHandler { showSettings = false }
-                        SettingsScreen(
-                            state = uiState,
-                            viewModel = vm,
-                            onBack = { showSettings = false }
-                        )
-                    }
-                    else -> {
-                        app.rustcord.android.ui.MentionClicks.handler = vm::inspectUserId
-                        app.rustcord.android.ui.BotModalHost()
-                        app.rustcord.android.ui.MessageExtrasHost()
-                        app.rustcord.android.ui.ServerFlowHost(onJoined = vm::reloadGuilds)
-                        MainScreen(
-                            state = uiState,
-                            viewModel = vm,
-                            isInPipMode = inPipModeState.value,
-                            onOpenSettings = { showSettings = true }
-                        )
+                app.rustcord.android.ui.LinkGuard(
+                    alwaysTrust = RencordRegistry.ALWAYS_TRUST in uiState.enabledPlugins
+                ) {
+                    when {
+                        !uiState.isLoggedIn -> {
+                            showSettings = false
+                            LoginScreen(
+                                isConnecting = uiState.isConnecting,
+                                hasSavedToken = uiState.hasSavedToken,
+                                errorMessage = uiState.errorMessage,
+                                onLogin = { vm.login(it) },
+                                onRetrySavedLogin = { vm.retrySavedLogin() }
+                            )
+                        }
+                        showSettings -> {
+                            BackHandler { showSettings = false }
+                            SettingsScreen(
+                                state = uiState,
+                                viewModel = vm,
+                                onBack = { showSettings = false }
+                            )
+                        }
+                        else -> {
+                            app.rustcord.android.ui.MentionClicks.handler = vm::inspectUserId
+                            app.rustcord.android.ui.BotModalHost()
+                            app.rustcord.android.ui.MessageExtrasHost()
+                            app.rustcord.android.ui.ServerFlowHost(onJoined = vm::reloadGuilds)
+                            MainScreen(
+                                state = uiState,
+                                viewModel = vm,
+                                isInPipMode = inPipModeState.value,
+                                onOpenSettings = { showSettings = true }
+                            )
+                        }
                     }
                 }
             }

@@ -50,7 +50,22 @@ object RencordRegistry {
     const val AUTO_SCROLL_BOTTOM = "auto_scroll_bottom"
     const val HIDE_BLOCKED_MESSAGES = "hide_blocked_messages"
 
+    const val TEXT_REPLACE = "text_replace"
+    const val SEND_TIMESTAMPS = "send_timestamps"
+    const val REPLY_TIMESTAMP = "reply_timestamp"
+    const val COPY_ATTACHMENT_LINKS = "copy_attachment_links"
+    const val REVERSE_IMAGE_SEARCH = "reverse_image_search"
+    const val ALWAYS_TRUST = "always_trust"
+    const val NO_MOSAIC = "no_mosaic"
+
     val ALL_PLUGINS: List<RencordPluginMeta> = listOf(
+        RencordPluginMeta(TEXT_REPLACE, "TextReplace", "Your own find => replace rules, run on messages you send.", RencordCategory.CHAT, false),
+        RencordPluginMeta(SEND_TIMESTAMPS, "SendTimestamps", "Write HH:MM in a message and it becomes a live Discord timestamp.", RencordCategory.CHAT, false),
+        RencordPluginMeta(REPLY_TIMESTAMP, "ReplyTimestamp", "Shows when the replied-to message was sent.", RencordCategory.UI, false),
+        RencordPluginMeta(COPY_ATTACHMENT_LINKS, "CopyAttachmentLinks", "Copy a message's attachment links (spoilers excluded).", RencordCategory.CHAT, false),
+        RencordPluginMeta(REVERSE_IMAGE_SEARCH, "ReverseImageSearch", "Search an opened picture with Google Lens, Yandex, TinEye and more.", RencordCategory.UI, false),
+        RencordPluginMeta(ALWAYS_TRUST, "AlwaysTrust", "Open links to other sites without the Leaving RustCord prompt.", RencordCategory.PRIVACY, false),
+        RencordPluginMeta(NO_MOSAIC, "NoMosaic", "Show multiple images separately instead of as a grid.", RencordCategory.UI, false),
         RencordPluginMeta(
             id = CLEAR_URLS,
             name = "ClearURLs",

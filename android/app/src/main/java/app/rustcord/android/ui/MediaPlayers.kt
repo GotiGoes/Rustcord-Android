@@ -817,9 +817,12 @@ fun VideoPlayerDialog(
 @Composable
 fun ZoomableImageLightbox(
     url: String,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    reverseSearch: Boolean = false
 ) {
     val context = LocalContext.current
+    val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+    var searchMenu by remember { mutableStateOf(false) }
     var scale by remember(url) { mutableFloatStateOf(1f) }
     var offset by remember(url) { mutableStateOf(Offset.Zero) }
     val guessedName = remember(url) {
@@ -896,6 +899,21 @@ fun ZoomableImageLightbox(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
+                if (reverseSearch) {
+                    Box {
+                        IconButton(onClick = { searchMenu = true }) {
+                            Icon(Icons.Rounded.Search, contentDescription = "Reverse image search", tint = Color.White)
+                        }
+                        androidx.compose.material3.DropdownMenu(expanded = searchMenu, onDismissRequest = { searchMenu = false }) {
+                            app.rustcord.android.MessageTransforms.reverseImageSearch(url).forEach { (name, link) ->
+                                androidx.compose.material3.DropdownMenuItem(
+                                    text = { Text(name) },
+                                    onClick = { searchMenu = false; uriHandler.openUri(link) }
+                                )
+                            }
+                        }
+                    }
+                }
                 IconButton(onClick = { enqueueMediaDownload(context, url, guessedName) }) {
                     Icon(Icons.Rounded.Download, contentDescription = "Save image", tint = Color.White)
                 }

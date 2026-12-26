@@ -259,6 +259,11 @@ class TokenStorage(context: Context) {
         settingsPrefs.edit().putString("rencord_plugins_csv", ids.sorted().joinToString(",")).apply()
     }
 
+    fun getTextReplaceRules(): String = settingsPrefs.getString("text_replace_rules", "").orEmpty()
+    fun setTextReplaceRules(raw: String) {
+        settingsPrefs.edit().putString("text_replace_rules", raw).apply()
+    }
+
     fun isStreamerMode(): Boolean = settingsPrefs.getBoolean("streamer_mode", false)
     fun setStreamerMode(enabled: Boolean) {
         settingsPrefs.edit().putBoolean("streamer_mode", enabled).apply()
@@ -297,6 +302,7 @@ class TokenStorage(context: Context) {
             put("reducedMotion", isReducedMotion())
             put("roleColorMode", getRoleColorMode())
             put("rencordPlugins", JSONArray(getEnabledRencordPlugins().sorted()))
+            put("textReplaceRules", getTextReplaceRules())
         }
         root.put("settings", s)
         val emojisArr = JSONArray()
@@ -350,6 +356,7 @@ class TokenStorage(context: Context) {
         if (s.has("highContrast")) { setHighContrast(s.optBoolean("highContrast", false)); applied++ }
         if (s.has("reducedMotion")) { setReducedMotion(s.optBoolean("reducedMotion", false)); applied++ }
         if (s.has("roleColorMode")) { setRoleColorMode(s.optString("roleColorMode", "name")); applied++ }
+        if (s.has("textReplaceRules")) { setTextReplaceRules(s.optString("textReplaceRules")); applied++ }
         s.optJSONArray("rencordPlugins")?.let { arr ->
             val set = (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { id -> id.isNotBlank() } }.toSet()
             setEnabledRencordPlugins(set)

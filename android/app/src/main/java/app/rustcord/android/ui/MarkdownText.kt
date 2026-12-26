@@ -1,5 +1,6 @@
 package app.rustcord.android.ui
 
+import app.rustcord.android.CodeHighlight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
@@ -26,14 +27,33 @@ import java.time.format.DateTimeFormatter
 import kotlin.math.abs
 
 private val INLINE_TOKEN_REGEX = Regex(
-    """(```[\s\S]*?```)|(\[[^\]\n]+]\(https?://[^)\s]+\))|(https?://[^\s<>]+)|(\*\*[^*\n]+\*\*)|(__[^_\n]+__)|(\*[^*\n]+\*)|(~~[^~\n]+~~)|(\|\|[^|\n]+\|\|)|(`[^`\n]+`)|(<t:(-?\d+)(?::([tTdDfFR]))?>)|(<a?:([a-zA-Z0-9_]+):\d+>)|(<@!?(\d+)>|<#(\d+)>|(@(?:everyone|here)\b))"""
+    """(\\[\\*_~|`>#\-<\[\]])|(```[\s\S]*?```)|(\[[^\]\n]+]\(<?https?://[^)\s]+\))|(<https?://[^\s<>]+>)|(https?://[^\s<>]+)|(\*\*\*[^*\n]+\*\*\*)|(\*\*[^\n]+?\*\*)|(__[^\n]+?__)|(\*[^*\n]+\*)|((?<![A-Za-z0-9_])_(?!_)[^_\n]+_(?![A-Za-z0-9_]))|(~~[^\n]+?~~)|(\|\|[^|\n]+\|\|)|(`[^`\n]+`)|(<t:(-?\d+)(?::([tTdDfFR]))?>)|(<a?:[a-zA-Z0-9_]+:\d+>)|(</[^:>\n]+:\d+>)|(<@&\d+>)|(<@!?\d+>)|(<#\d+>)|(@(?:everyone|here)\b)"""
 )
+
+/** Role id to (name, colour) for `<@&id>` mentions. */
+typealias RoleLookup = Map<String, Pair<String, Int>>
 
 private val CUSTOM_EMOJI_REGEX = Regex("<(a?):[a-zA-Z0-9_]+:(\\d+)>")
 
 // Like Discord, a message made only of custom emoji shows them large.
-fun isEmojiOnly(raw: String): Boolean =
-    CUSTOM_EMOJI_REGEX.containsMatchIn(raw) && CUSTOM_EMOJI_REGEX.replace(raw, "").isBlank()
+private fun isUnicodeEmojiPart(cp: Int): Boolean =
+    cp >= 0x1F000 || cp in 0x2600..0x27BF || cp in 0x2B00..0x2BFF || cp in 0x2300..0x23FF ||
+        cp == 0x200D || cp == 0xFE0F || cp == 0x20E3
+
+fun isEmojiOnly(raw: String): Boolean {
+    val rest = CUSTOM_EMOJI_REGEX.replace(raw, "")
+    var custom = rest.length != raw.length
+    var unicode = false
+    var i = 0
+    while (i < rest.length) {
+        val cp = rest.codePointAt(i)
+        i += Character.charCount(cp)
+        if (Character.isWhitespace(cp)) continue
+        if (!isUnicodeEmojiPart(cp)) return false
+        unicode = true
+    }
+    return (custom || unicode) && raw.length <= 200
+}
 
 fun customEmojiInlineContent(raw: String, fontScale: Float): Map<String, InlineTextContent> {
     val side = (if (isEmojiOnly(raw)) 48f else 20f) * fontScale
@@ -60,7 +80,8 @@ fun buildDiscordMarkdown(
     use24Hour: Boolean = true,
     accentColor: Color = RustCordColors.Blurple,
     revealedSpoilers: Set<Int> = emptySet(),
-    onToggleSpoiler: ((Int) -> Unit)? = null
+    onToggleSpoiler: ((Int) -> Unit)? = null,
+    roleLookup: RoleLookup = emptyMap()
 ): AnnotatedString = buildAnnotatedString {
     var spoilerIndex = 0
 
@@ -70,29 +91,35 @@ fun buildDiscordMarkdown(
         if (isCodeBlock) {
             val rawInner = segText.removePrefix("```").removeSuffix("```")
             val nlIdx = rawInner.indexOf('\n')
-            val inner = if (nlIdx >= 0) {
+            var language = ""
+            var inner = rawInner
+            if (nlIdx >= 0) {
                 val firstLine = rawInner.substring(0, nlIdx).trim()
                 if (firstLine.isEmpty() || firstLine.matches(Regex("[a-zA-Z0-9_+#.-]{1,20}"))) {
-                    rawInner.substring(nlIdx + 1).trim()
-                } else {
-                    rawInner.trim()
+                    language = firstLine
+                    inner = rawInner.substring(nlIdx + 1)
                 }
-            } else {
-                rawInner.trim()
             }
-            pushStyle(
-                SpanStyle(
-                    fontFamily = FontFamily.Monospace,
-                    background = Color(0xFF1E1F22),
-                    color = Color(0xFFE3E5E8)
-                )
-            )
-            append("\n$inner\n")
-            pop()
+            append("\n")
+            appendCodeBlock(inner.trim('\n').trimEnd(), language)
+            append("\n")
         } else {
             val lines = segText.split("\n")
-            lines.forEachIndexed { lineIdx, line ->
+            var quotingRest = false
+            lines.forEachIndexed { lineIdx, rawLine ->
                 if (lineIdx > 0) append("\n")
+                var line = rawLine
+                if (line.startsWith(">>> ")) {
+                    quotingRest = true
+                    line = "> " + line.removePrefix(">>> ")
+                } else if (quotingRest) {
+                    line = "> $line"
+                }
+                val bullet = BULLET_REGEX.find(line)
+                if (bullet != null) {
+                    val indent = if (bullet.groupValues[1].isEmpty()) "  •  " else "       ◦  "
+                    line = indent + line.substring(bullet.range.last + 1)
+                }
                 when {
                     line.startsWith("### ") -> {
                         pushStyle(SpanStyle(fontWeight = FontWeight.Bold, fontSize = 15.5.sp))
@@ -104,7 +131,8 @@ fun buildDiscordMarkdown(
                             accentColor,
                             revealedSpoilers,
                             onToggleSpoiler,
-                            spoilerIndex
+                            spoilerIndex,
+                            roleLookup
                         )
                         pop()
                     }
@@ -118,7 +146,8 @@ fun buildDiscordMarkdown(
                             accentColor,
                             revealedSpoilers,
                             onToggleSpoiler,
-                            spoilerIndex
+                            spoilerIndex,
+                            roleLookup
                         )
                         pop()
                     }
@@ -132,7 +161,8 @@ fun buildDiscordMarkdown(
                             accentColor,
                             revealedSpoilers,
                             onToggleSpoiler,
-                            spoilerIndex
+                            spoilerIndex,
+                            roleLookup
                         )
                         pop()
                     }
@@ -146,7 +176,8 @@ fun buildDiscordMarkdown(
                             accentColor,
                             revealedSpoilers,
                             onToggleSpoiler,
-                            spoilerIndex
+                            spoilerIndex,
+                            roleLookup
                         )
                         pop()
                     }
@@ -163,7 +194,8 @@ fun buildDiscordMarkdown(
                             accentColor,
                             revealedSpoilers,
                             onToggleSpoiler,
-                            spoilerIndex
+                            spoilerIndex,
+                            roleLookup
                         )
                         pop()
                     }
@@ -176,7 +208,8 @@ fun buildDiscordMarkdown(
                             accentColor,
                             revealedSpoilers,
                             onToggleSpoiler,
-                            spoilerIndex
+                            spoilerIndex,
+                            roleLookup
                         )
                     }
                 }
@@ -217,7 +250,8 @@ private fun AnnotatedString.Builder.appendInlineTokens(
     accentColor: Color,
     revealedSpoilers: Set<Int>,
     onToggleSpoiler: ((Int) -> Unit)?,
-    startSpoilerIdx: Int
+    startSpoilerIdx: Int,
+    roleLookup: RoleLookup
 ): Int {
     var cursor = 0
     var spoilerIdx = startSpoilerIdx
@@ -226,11 +260,39 @@ private fun AnnotatedString.Builder.appendInlineTokens(
             append(raw.substring(cursor, match.range.first))
         }
         val token = match.value
+        fun nested(marker: Int, style: SpanStyle) {
+            pushStyle(style)
+            spoilerIdx = appendInlineTokens(
+                token.substring(marker, token.length - marker), userLookup, channelLookup, use24Hour,
+                accentColor, revealedSpoilers, onToggleSpoiler, spoilerIdx, roleLookup
+            )
+            pop()
+        }
         when {
+            token.length == 2 && token[0] == '\\' -> append(token.substring(1))
+            token.startsWith("<http") -> {
+                val url = token.substring(1, token.length - 1)
+                pushLink(LinkAnnotation.Url(url, TextLinkStyles(SpanStyle(color = Color(0xFF00A8FC)))))
+                append(url)
+                pop()
+            }
+            token.startsWith("</") -> {
+                pushStyle(SpanStyle(background = accentColor.copy(alpha = 0.22f), color = Color(0xFFC9CDFB)))
+                append(" /${token.substring(2, token.lastIndexOf(':'))} ")
+                pop()
+            }
+            token.startsWith("<@&") -> {
+                val role = roleLookup[token.filter { it.isDigit() }]
+                val rgb = role?.second ?: 0
+                val color = if (rgb != 0) Color(0xFF000000L or rgb.toLong()) else Color(0xFFC9CDFB)
+                pushStyle(SpanStyle(color = color, background = color.copy(alpha = 0.18f), fontWeight = FontWeight.Medium))
+                append(" @${role?.first ?: "role"} ")
+                pop()
+            }
             token.startsWith("[") && token.contains("](") && token.endsWith(")") -> {
                 val sep = token.indexOf("](")
                 val label = token.substring(1, sep)
-                val url = token.substring(sep + 2, token.length - 1)
+                val url = token.substring(sep + 2, token.length - 1).removeSurrounding("<", ">")
                 pushLink(
                     LinkAnnotation.Url(
                         url = url,
@@ -260,26 +322,15 @@ private fun AnnotatedString.Builder.appendInlineTokens(
                 append(token)
                 pop()
             }
-            token.startsWith("**") && token.endsWith("**") -> {
-                pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
-                append(token.substring(2, token.length - 2))
-                pop()
-            }
-            token.startsWith("__") && token.endsWith("__") -> {
-                pushStyle(SpanStyle(textDecoration = TextDecoration.Underline))
-                append(token.substring(2, token.length - 2))
-                pop()
-            }
-            token.startsWith("*") && token.endsWith("*") -> {
-                pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
-                append(token.substring(1, token.length - 1))
-                pop()
-            }
-            token.startsWith("~~") && token.endsWith("~~") -> {
-                pushStyle(SpanStyle(textDecoration = TextDecoration.LineThrough))
-                append(token.substring(2, token.length - 2))
-                pop()
-            }
+            token.startsWith("***") && token.endsWith("***") ->
+                nested(3, SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic))
+            token.startsWith("**") && token.endsWith("**") -> nested(2, SpanStyle(fontWeight = FontWeight.Bold))
+            token.startsWith("__") && token.endsWith("__") ->
+                nested(2, SpanStyle(textDecoration = TextDecoration.Underline))
+            token.startsWith("*") && token.endsWith("*") -> nested(1, SpanStyle(fontStyle = FontStyle.Italic))
+            token.startsWith("_") && token.endsWith("_") -> nested(1, SpanStyle(fontStyle = FontStyle.Italic))
+            token.startsWith("~~") && token.endsWith("~~") ->
+                nested(2, SpanStyle(textDecoration = TextDecoration.LineThrough))
             token.startsWith("||") && token.endsWith("||") -> {
                 val myIdx = spoilerIdx++
                 val isRevealed = myIdx in revealedSpoilers
@@ -409,6 +460,50 @@ private fun AnnotatedString.Builder.appendInlineTokens(
         append(raw.substring(cursor))
     }
     return spoilerIdx
+}
+
+private val BULLET_REGEX = Regex("""^(\s*)[-*] +""")
+
+private val ANSI_FG = longArrayOf(0xFF4F545C, 0xFFDC322F, 0xFF859900, 0xFFB58900, 0xFF268BD2, 0xFFD33682, 0xFF2AA198, 0xFFFFFFFF)
+private val ANSI_BG = longArrayOf(0xFF002B36, 0xFFCB4B16, 0xFF586E75, 0xFF657B83, 0xFF839496, 0xFF6C71C4, 0xFF93A1A1, 0xFFFDF6E3)
+
+private fun codeColor(kind: CodeHighlight.Kind) = when (kind) {
+    CodeHighlight.Kind.KEYWORD -> Color(0xFFFF7B72)
+    CodeHighlight.Kind.STRING -> Color(0xFFA5D6FF)
+    CodeHighlight.Kind.COMMENT -> Color(0xFF8B949E)
+    CodeHighlight.Kind.NUMBER -> Color(0xFF79C0FF)
+    CodeHighlight.Kind.TYPE -> Color(0xFFFFA657)
+    CodeHighlight.Kind.FUNCTION -> Color(0xFFD2A8FF)
+    CodeHighlight.Kind.ADDED -> Color(0xFF7EE787)
+    CodeHighlight.Kind.REMOVED -> Color(0xFFFFA198)
+    CodeHighlight.Kind.META -> Color(0xFF79C0FF)
+}
+
+/** Appends a monospace block with syntax or ANSI colouring. */
+fun AnnotatedString.Builder.appendCodeBlock(source: String, language: String) {
+    pushStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = Color(0xFF1E1F22), color = Color(0xFFE3E5E8)))
+    val base = length
+    if (language.equals("ansi", ignoreCase = true)) {
+        val (text, runs) = CodeHighlight.parseAnsi(source)
+        append(text)
+        runs.forEach { run ->
+            addStyle(
+                SpanStyle(
+                    color = run.foreground?.let { Color(ANSI_FG[it - 30]) } ?: Color.Unspecified,
+                    background = run.background?.let { Color(ANSI_BG[it - 40]) } ?: Color.Unspecified,
+                    fontWeight = if (run.bold) FontWeight.Bold else null,
+                    textDecoration = if (run.underline) TextDecoration.Underline else null
+                ),
+                base + run.start, base + run.end
+            )
+        }
+    } else {
+        append(source)
+        CodeHighlight.highlight(source, language).forEach {
+            addStyle(SpanStyle(color = codeColor(it.kind)), base + it.start, base + it.end)
+        }
+    }
+    pop()
 }
 
 private val TIME_FMT_24 = DateTimeFormatter.ofPattern("HH:mm")

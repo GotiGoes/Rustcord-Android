@@ -1730,6 +1730,9 @@ private fun RencordPluginsSettingsPage(
                         }
                         Spacer(Modifier.height(4.dp))
                         Text(plugin.description, color = palette.textMuted, fontSize = 12.sp, lineHeight = 16.sp)
+                        if (plugin.id == RencordRegistry.TEXT_REPLACE && enabled) {
+                            TextReplaceRulesEditor(state.textReplaceRules, viewModel::setTextReplaceRules)
+                        }
                     }
                     Spacer(Modifier.width(10.dp))
                     Switch(
@@ -1740,6 +1743,21 @@ private fun RencordPluginsSettingsPage(
             }
         }
     }
+}
+
+@Composable
+private fun TextReplaceRulesEditor(rules: String, onChange: (String) -> Unit) {
+    var draft by remember { mutableStateOf(rules) }
+    OutlinedTextField(
+        value = draft,
+        onValueChange = {
+            draft = it
+            onChange(it)
+        },
+        label = { Text("One rule per line: find => replace", fontSize = 11.sp) },
+        minLines = 2,
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+    )
 }
 
 @Composable

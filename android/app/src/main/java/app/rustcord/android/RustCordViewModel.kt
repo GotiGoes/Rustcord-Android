@@ -143,6 +143,7 @@ data class RustCordUiState(
     val reducedMotion: Boolean = false,
     val roleColorMode: String = "name",
     val enabledPlugins: Set<String> = RencordRegistry.DEFAULT_ENABLED_IDS,
+    val textReplaceRules: String = "",
     val voiceConnectedAtMs: Long? = null,
     val deletedMessageIds: Set<String> = emptySet(),
     val editedOriginals: Map<String, String> = emptyMap(),
@@ -260,6 +261,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
             reducedMotion = storage.isReducedMotion(),
             roleColorMode = storage.getRoleColorMode(),
             enabledPlugins = storage.getEnabledRencordPlugins(),
+            textReplaceRules = storage.getTextReplaceRules(),
             pinnedDmIds = storage.getPinnedDmIds(),
             mutedGuildIds = storage.getMutedGuildIds(),
             favoriteGifs = storage.getFavoriteGifs(),
@@ -1734,6 +1736,13 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         val ch = s.selectedChannel ?: return
         var processed = text.trim()
         if (processed.isEmpty() || s.isSending) return
+        if (RencordRegistry.TEXT_REPLACE in s.enabledPlugins && s.editingMessage == null) {
+            processed = MessageTransforms.textReplace(processed, MessageTransforms.parseRules(s.textReplaceRules)).trim()
+            if (processed.isEmpty()) return
+        }
+        if (RencordRegistry.SEND_TIMESTAMPS in s.enabledPlugins && s.editingMessage == null) {
+            processed = MessageTransforms.sendTimestamps(processed)
+        }
         if (RencordRegistry.UNINDENT in s.enabledPlugins) {
             processed = RencordEngine.unindentCodeBlocks(processed)
         }
@@ -2151,6 +2160,11 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         if (pluginId == RencordRegistry.SILENT_TYPING && enabled) {
             setSendTypingIndicator(false)
         }
+    }
+
+    fun setTextReplaceRules(raw: String) {
+        storage.setTextReplaceRules(raw)
+        _state.update { it.copy(textReplaceRules = raw) }
     }
 
     fun isPluginEnabled(pluginId: String): Boolean = pluginId in _state.value.enabledPlugins
@@ -3074,6 +3088,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                     reducedMotion = storage.isReducedMotion(),
                     roleColorMode = storage.getRoleColorMode(),
                     enabledPlugins = storage.getEnabledRencordPlugins(),
+                    textReplaceRules = storage.getTextReplaceRules(),
                     recentEmojis = storage.loadRecentEmojis(),
                     favoriteChannels = storage.loadFavoriteChannels(uid)
                 )
