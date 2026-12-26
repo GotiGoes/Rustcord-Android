@@ -61,25 +61,21 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Cache persistent Android debug keystore for in-place APK updates
-        uses: actions/cache@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: rustcord-android-debug-keystore-v1
-
-      - name: Ensure consistent signing keystore (secret or cached debug keystore)
+      - name: Restore permanent signing key
+        if: github.event_name != 'pull_request'
         env:
           KEYSTORE_B64: ${{ secrets.RUSTCORD_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.RUSTCORD_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RUSTCORD_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.RUSTCORD_KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > "$GITHUB_WORKSPACE/android/app/ci-signing.jks"
-            echo "RUSTCORD_KEYSTORE_PATH=$GITHUB_WORKSPACE/android/app/ci-signing.jks" >> "$GITHUB_ENV"
-          else
-            mkdir -p "$HOME/.android"
-            if [ ! -f "$HOME/.android/debug.keystore" ]; then
-              keytool -genkeypair -v                 -keystore "$HOME/.android/debug.keystore"                 -storepass android                 -alias androiddebugkey                 -keypass android                 -keyalg RSA                 -keysize 2048                 -validity 10000                 -dname "CN=RustCord Android Debug,O=RustCord,C=US"
-            fi
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$STORE_PASS" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASS" ]; then
+            echo "::error::Signing secrets missing. Refusing to build an APK that could not update the installed app."
+            exit 1
           fi
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/rustcord.p12"
+          keytool -list -keystore "$RUNNER_TEMP/rustcord.p12" -storepass "$STORE_PASS" -alias "$KEY_ALIAS"
+          echo "RUSTCORD_KEYSTORE_PATH=$RUNNER_TEMP/rustcord.p12" >> "$GITHUB_ENV"
 
       - name: Build Debug APK
         working-directory: android

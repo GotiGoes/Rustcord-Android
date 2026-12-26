@@ -15,3 +15,4 @@ android/app/src/main/jniLibs/**/*.so
 # Signing keystores
 *.jks
 *.keystore
+*.p12

@@ -4,7 +4,11 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+// Bump this for every release; versionCode is derived from it, so it never
+// depends on the CI run number (which restarts in a new repo).
+val appVersion = "1.15.3"
+val appVersionCode = appVersion.split(".").map { it.toInt() }
+    .let { (major, minor, patch) -> major * 1_000_000 + minor * 1_000 + patch }
 
 android {
     namespace = "app.rustcord.android"
@@ -14,8 +18,8 @@ android {
         applicationId = "app.rustcord.android"
         minSdk = 26
         targetSdk = 34
-        versionCode = ciRunNumber + 10
-        versionName = "1.15.2"
+        versionCode = appVersionCode
+        versionName = appVersion
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
