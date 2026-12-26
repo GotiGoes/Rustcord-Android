@@ -183,6 +183,8 @@ fun InlineAudioPlayer(
     fun ensurePlayerAndPlay(seekFraction: Float? = null) {
         val existing = exoPlayer
         if (existing == null) {
+            // The initial seek runs once; STATE_READY fires again after every seek and rebuffer.
+            var pendingSeek = seekFraction
             val created = ExoPlayer.Builder(context).build().apply {
                 playbackParameters = PlaybackParameters(speeds[speedIdx])
                 addListener(object : Player.Listener {
@@ -193,8 +195,9 @@ fun InlineAudioPlayer(
                     override fun onPlaybackStateChanged(playbackState: Int) {
                         if (playbackState == Player.STATE_READY && duration > 0L) {
                             durationMs = duration
-                            if (seekFraction != null) {
-                                seekTo((duration * seekFraction).toLong())
+                            pendingSeek?.let {
+                                pendingSeek = null
+                                seekTo((duration * it).toLong())
                             }
                         }
                         if (playbackState == Player.STATE_ENDED) {

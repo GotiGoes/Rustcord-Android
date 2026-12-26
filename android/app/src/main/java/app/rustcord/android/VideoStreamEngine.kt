@@ -503,10 +503,9 @@ object RemoteVideoHub {
 
     private fun ensureRunning() {
         if (running.getAndSet(true)) return
-        poller = Thread(::pollLoop, "RustCord-VideoHub").apply {
-            isDaemon = true
-            start()
-        }
+        val next = Thread(::pollLoop, "RustCord-VideoHub").apply { isDaemon = true }
+        poller = next
+        next.start()
     }
 
     private fun stopPoller() {
@@ -518,7 +517,9 @@ object RemoteVideoHub {
     }
 
     private fun pollLoop() {
-        while (running.get() && !Thread.currentThread().isInterrupted) {
+        // Only the current poller may run: a replaced one must not stop its successor.
+        val self = Thread.currentThread()
+        while (running.get() && poller === self && !self.isInterrupted) {
             try {
                 val packed = RustCordBridge.pollVideoFrames()
                 val now = System.currentTimeMillis()
@@ -545,7 +546,7 @@ object RemoteVideoHub {
                 runCatching { Thread.sleep(40L) }
             }
         }
-        running.set(false)
+        if (poller === self) running.set(false)
     }
 
     private fun pruneIdleSsrcs(now: Long) {

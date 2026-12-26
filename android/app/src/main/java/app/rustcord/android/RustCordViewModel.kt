@@ -2557,7 +2557,14 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                         s.copy(messages = updated, replyingTo = null, showStickerPickerSheet = false)
                     }
                 }
-                .onFailure { err -> reportError("Failed to send sticker: ${err.message}") }
+                .onFailure { err ->
+                    val reason = if (err.message?.contains("Cannot use this sticker") == true) {
+                        "you can't use this sticker here (it may need Nitro)."
+                    } else {
+                        err.message
+                    }
+                    reportError("Failed to send sticker: $reason")
+                }
         }
     }
 
@@ -2941,8 +2948,12 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                     if (res.isSuccess) {
                         if (_state.value.currentUser?.id != owner) break
                         sent++
-                        _state.update { cur ->
-                            cur.copy(queuedOutboxMessages = cur.queuedOutboxMessages.filterNot { it.id == item.id })
+                        // Persist per item, or sent messages come back after a restart and get sent twice.
+                        if (_state.value.currentUser?.id == owner) {
+                            _state.update { cur ->
+                                cur.copy(queuedOutboxMessages = cur.queuedOutboxMessages.filterNot { it.id == item.id })
+                            }
+                            storage.saveOutboxMessages(owner, _state.value.queuedOutboxMessages)
                         }
                     }
                 }
@@ -3197,7 +3208,10 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                 // Also update cached messages for background channels
                 messageCache[msg.channelId]?.let { existing ->
                     if (existing.none { it.id == msg.id }) {
-                        messageCache[msg.channelId] = (existing + msg).takeLast(120)
+                        val next = existing + msg
+                        // Never trim the open channel: that would discard older history the user loaded.
+                        messageCache[msg.channelId] =
+                            if (_state.value.selectedChannel?.id == msg.channelId) next else next.takeLast(120)
                     }
                 }
                 _state.update { cur ->
@@ -3323,7 +3337,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                             val gid = ch.guildId
                             val existingList = cur.guildChannels[gid]
                             val nextMap = if (existingList != null) {
-                                val updated = (existingList.filterNot { it.id == ch.id } + ch).sortedBy { it.position }
+                                val updated = orderChannels(existingList.filterNot { it.id == ch.id } + ch)
                                 cur.guildChannels + (gid to updated)
                             } else {
                                 cur.guildChannels
@@ -3378,7 +3392,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
             }
             "GUILD_DELETE" -> {
                 val gid = payload.optString("id")
-                if (gid.isNotBlank()) {
+                if (gid.isNotBlank() && !payload.optBoolean("unavailable", false)) {
                     _state.update { cur ->
                         val wasSelected = cur.selectedGuildId == gid
                         cur.copy(
@@ -3654,6 +3668,17 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
             }
+        }
+    }
+
+    // Same layout as the initial load in rust-core get_guild_channels.
+    private fun orderChannels(all: List<DiscordChannel>): List<DiscordChannel> {
+        val byPosition = compareBy<DiscordChannel>({ it.isVoice }, { it.position })
+        val categories = all.filter { it.isCategory }.sortedBy { it.position }
+        val categoryIds = categories.mapTo(HashSet()) { it.id }
+        val loose = all.filter { !it.isCategory && it.parentId !in categoryIds }.sortedWith(byPosition)
+        return loose + categories.flatMap { cat ->
+            listOf(cat) + all.filter { !it.isCategory && it.parentId == cat.id }.sortedWith(byPosition)
         }
     }
 

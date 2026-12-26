@@ -22,6 +22,8 @@ pub struct User {
     pub public_flags: u64,
     #[serde(default)]
     pub bot: bool,
+    #[serde(default)]
+    pub premium_type: Option<u8>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -117,6 +119,12 @@ pub struct Embed {
     pub image: Option<EmbedImage>,
     #[serde(default)]
     pub thumbnail: Option<EmbedImage>,
+    #[serde(default)]
+    pub video: Option<Value>,
+    #[serde(default)]
+    pub provider: Option<Value>,
+    #[serde(default)]
+    pub author: Option<Value>,
     #[serde(default)]
     pub fields: Vec<EmbedField>,
 }

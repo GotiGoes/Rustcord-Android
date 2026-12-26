@@ -1,5 +1,12 @@
 package app.rustcord.android.ui
 
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import coil.compose.AsyncImage
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -21,6 +28,23 @@ import kotlin.math.abs
 private val INLINE_TOKEN_REGEX = Regex(
     """(```[\s\S]*?```)|(\[[^\]\n]+]\(https?://[^)\s]+\))|(https?://[^\s<>]+)|(\*\*[^*\n]+\*\*)|(__[^_\n]+__)|(\*[^*\n]+\*)|(~~[^~\n]+~~)|(\|\|[^|\n]+\|\|)|(`[^`\n]+`)|(<t:(-?\d+)(?::([tTdDfFR]))?>)|(<a?:([a-zA-Z0-9_]+):\d+>)|(<@!?(\d+)>|<#(\d+)>|(@(?:everyone|here)\b))"""
 )
+
+private val CUSTOM_EMOJI_REGEX = Regex("<(a?):[a-zA-Z0-9_]+:(\\d+)>")
+
+fun customEmojiInlineContent(raw: String, fontScale: Float): Map<String, InlineTextContent> =
+    CUSTOM_EMOJI_REGEX.findAll(raw).associate { match ->
+        val (animated, id) = match.destructured
+        val ext = if (animated == "a") "gif" else "png"
+        "emoji_$id" to InlineTextContent(
+            Placeholder((18f * fontScale).sp, (18f * fontScale).sp, PlaceholderVerticalAlign.TextCenter)
+        ) { alt ->
+            AsyncImage(
+                model = "https://cdn.discordapp.com/emojis/$id.$ext?size=48",
+                contentDescription = alt,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    }
 
 fun buildDiscordMarkdown(
     raw: String,
@@ -321,7 +345,12 @@ private fun AnnotatedString.Builder.appendInlineTokens(
                         fontWeight = FontWeight.Medium
                     )
                 )
-                append(":$emojiName:")
+                val emojiId = parts.getOrNull(2)
+                if (emojiId != null) {
+                    appendInlineContent("emoji_$emojiId", ":$emojiName:")
+                } else {
+                    append(":$emojiName:")
+                }
                 pop()
             }
             token.startsWith("<@") -> {

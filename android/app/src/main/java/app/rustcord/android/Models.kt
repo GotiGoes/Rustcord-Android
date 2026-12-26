@@ -8,7 +8,8 @@ data class DiscordUser(
     val username: String,
     val globalName: String?,
     val avatar: String?,
-    val bot: Boolean = false
+    val bot: Boolean = false,
+    val premiumType: Int = 0
 ) {
     val displayName: String
         get() = globalName?.takeIf { it.isNotBlank() } ?: username
@@ -151,7 +152,8 @@ data class DiscordSticker(
 ) {
     val imageUrl: String?
         get() = when (formatType) {
-            1, 2, 4 -> "https://media.discordapp.net/stickers/$id.png?size=160"
+            1, 2 -> "https://media.discordapp.net/stickers/$id.png?size=160"
+            4 -> "https://media.discordapp.net/stickers/$id.gif?size=160"
             else -> null
         }
 }
@@ -225,7 +227,8 @@ object DiscordParsers {
         username = obj.optString("username", "Unknown"),
         globalName = obj.optStr("global_name"),
         avatar = obj.optStr("avatar"),
-        bot = obj.optBoolean("bot", false)
+        bot = obj.optBoolean("bot", false),
+        premiumType = obj.optInt("premium_type", 0)
     )
 
     fun parseGuilds(arr: JSONArray): List<DiscordGuild> =

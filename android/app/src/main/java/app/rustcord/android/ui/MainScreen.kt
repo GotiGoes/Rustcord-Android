@@ -2240,7 +2240,12 @@ fun MainScreen(
 
     if (state.showStickerPickerSheet) {
         val currentStickers = state.selectedGuildId?.let { state.guildStickers[it] }.orEmpty()
-        val allStickers = state.guildStickers.values.flatten().distinctBy { it.id }
+        // Without full Nitro, Discord rejects other servers' stickers (and all of them in DMs).
+        val allStickers = if (state.currentUser?.premiumType == 2) {
+            state.guildStickers.values.flatten().distinctBy { it.id }
+        } else {
+            currentStickers
+        }
         StickerPickerSheet(
             currentGuildStickers = currentStickers,
             allGuildStickers = allStickers,
@@ -3408,7 +3413,8 @@ private fun MessageRow(
                         text = annotated,
                         color = LocalRustCordPalette.current.textPrimary,
                         fontSize = (14.5f * fontScale).sp,
-                        lineHeight = (20f * fontScale).sp
+                        lineHeight = (20f * fontScale).sp,
+                        inlineContent = customEmojiInlineContent(message.content, fontScale)
                     )
                 }
 
@@ -3537,13 +3543,12 @@ private fun MessageRow(
                         color = LocalRustCordPalette.current.sidebarBg,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(modifier = Modifier.height(IntrinsicSize.Min)) {
-                            Box(
-                                modifier = Modifier
-                                    .width(4.dp)
-                                    .fillMaxHeight()
-                                    .background(accent)
-                            )
+                        Row(
+                            modifier = Modifier.drawBehind {
+                                drawRect(color = accent, size = Size(4.dp.toPx(), size.height))
+                            }
+                        ) {
+                            Spacer(Modifier.width(4.dp))
                             Column(modifier = Modifier.padding(10.dp)) {
                                 val headerLine = listOfNotNull(emb.providerName, emb.authorName)
                                     .filter { it.isNotBlank() }
@@ -3640,12 +3645,21 @@ private fun MessageRow(
                                 color = if (r.me) RustCordColors.Blurple.copy(alpha = 0.28f) else LocalRustCordPalette.current.sidebarBg,
                                 modifier = Modifier.clickable { onToggleReaction(r) }
                             ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (!r.emojiId.isNullOrBlank()) {
+                                    AsyncImage(
+                                        model = "https://cdn.discordapp.com/emojis/${r.emojiId}.png?size=48",
+                                        contentDescription = r.emojiName,
+                                        modifier = Modifier.padding(start = 8.dp).size(16.dp)
+                                    )
+                                }
                                 Text(
-                                    text = "${r.emojiName} ${r.count}",
+                                    text = if (r.emojiId.isNullOrBlank()) "${r.emojiName} ${r.count}" else "${r.count}",
                                     color = if (r.me) Color.White else LocalRustCordPalette.current.textSecondary,
                                     fontSize = 12.sp,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
+                                }
                             }
                         }
                     }

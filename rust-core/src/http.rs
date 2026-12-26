@@ -58,6 +58,8 @@ fn now_epoch_ms() -> u64 {
         .unwrap_or(0)
 }
 
+const SUPPRESS_NOTIFICATIONS_FLAG: u64 = 1 << 12;
+
 fn parse_rate_limit(headers: &HeaderMap, body: &str) -> (f64, bool) {
     let parsed = serde_json::from_str::<Value>(body).ok();
     let is_global = parsed
@@ -404,9 +406,14 @@ impl DiscordHttp {
                     "fail_if_not_exists": false
                 });
                 payload["allowed_mentions"] = json!({
+                    "parse": ["users", "roles", "everyone"],
                     "replied_user": ping_reply
                 });
             }
+        }
+        if let Some(rest) = content.strip_prefix("@silent ") {
+            payload["content"] = json!(rest);
+            payload["flags"] = json!(SUPPRESS_NOTIFICATIONS_FLAG);
         }
         let v = self.request_json(Method::POST, &path, Some(payload)).await?;
         Ok(serde_json::from_value(v)?)
@@ -435,6 +442,7 @@ impl DiscordHttp {
                     "fail_if_not_exists": false
                 });
                 payload["allowed_mentions"] = json!({
+                    "parse": ["users", "roles", "everyone"],
                     "replied_user": ping_reply
                 });
             }

@@ -826,7 +826,7 @@ fun GifPickerSheet(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    items(itemsToShow, key = { it.url }) { gif ->
+                    items(itemsToShow.distinctBy { it.url }, key = { it.url }) { gif ->
                         val isFav = state.favoriteGifs.any { it.url == gif.url }
                         Box(
                             modifier = Modifier

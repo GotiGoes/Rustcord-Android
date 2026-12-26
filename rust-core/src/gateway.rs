@@ -640,7 +640,8 @@ async fn run_session(
                                     json!({
                                         "id": data.get("id"),
                                         "name": data.get("name"),
-                                        "icon": data.get("icon")
+                                        "icon": data.get("icon"),
+                                        "unavailable": data.get("unavailable")
                                     }),
                                 );
                             }

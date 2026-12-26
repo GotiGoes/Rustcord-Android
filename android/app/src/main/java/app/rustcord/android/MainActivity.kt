@@ -1,5 +1,9 @@
 package app.rustcord.android
 
+import coil.Coil
+import coil.ImageLoader
+import coil.decode.GifDecoder
+import coil.decode.ImageDecoderDecoder
 import android.app.PictureInPictureParams
 import android.content.Intent
 import android.content.res.Configuration
@@ -41,6 +45,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Coil shows only the first frame of GIFs unless a GIF decoder is registered.
+        Coil.setImageLoader(
+            ImageLoader.Builder(applicationContext)
+                .components {
+                    if (Build.VERSION.SDK_INT >= 28) add(ImageDecoderDecoder.Factory())
+                    else add(GifDecoder.Factory())
+                }
+                .build()
+        )
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
