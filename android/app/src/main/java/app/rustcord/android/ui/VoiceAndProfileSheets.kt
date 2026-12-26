@@ -967,7 +967,8 @@ fun UserProfileSheet(
     mutualServerNames: List<String> = emptyList(),
     onOpenUser: (DiscordUser) -> Unit = {},
     customStatus: String = "",
-    onEditProfile: () -> Unit = {}
+    onEditProfile: () -> Unit = {},
+    activities: List<app.rustcord.android.ProfileActivity> = emptyList()
 ) {
     val palette = LocalRustCordPalette.current
     val clipboard = LocalClipboardManager.current
@@ -1111,18 +1112,49 @@ fun UserProfileSheet(
                         Text("Edit Profile")
                     }
                 }
-                user.id.toLongOrNull()?.let { snowflake ->
-                    // Discord IDs start with milliseconds since 2015-01-01.
-                    val joined = java.time.Instant.ofEpochMilli((snowflake shr 22) + 1_420_070_400_000L)
-                        .atZone(java.time.ZoneId.systemDefault())
-                        .format(java.time.format.DateTimeFormatter.ofPattern("MMM d, yyyy"))
-                    Spacer(Modifier.height(10.dp))
-                    Text("MEMBER SINCE", color = palette.textMuted, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
-                    Text(joined, color = palette.textPrimary, fontSize = 13.5.sp)
+                val widgets = profile?.widgets.orEmpty()
+                val tabs = listOfNotNull("Main", "Board".takeIf { widgets.isNotEmpty() }, "Activity")
+                var chosenTab by remember(user.id) { mutableStateOf("Main") }
+                Spacer(Modifier.height(8.dp))
+                TabRow(
+                    selectedTabIndex = tabs.indexOf(chosenTab).coerceAtLeast(0),
+                    containerColor = Color.Transparent
+                ) {
+                    tabs.forEach { tab ->
+                        Tab(selected = tab == chosenTab, onClick = { chosenTab = tab }, text = { Text(tab) })
+                    }
+                }
+                if (chosenTab == "Board") {
+                    ProfileBoard(widgets)
+                    return@Column
+                }
+                if (chosenTab == "Activity") {
+                    ProfileActivityTab(activities)
+                    return@Column
                 }
 
                 // Badges
-                if (allBadges.isNotEmpty()) {
+                val icons = profile?.badgeIcons.orEmpty()
+                if (icons.isNotEmpty()) {
+                    var openBadge by remember(user.id) { mutableStateOf<String?>(null) }
+                    Spacer(Modifier.height(10.dp))
+                    Surface(shape = RoundedCornerShape(10.dp), color = palette.chatBg) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                        ) {
+                            icons.forEach { (label, url) ->
+                                coil.compose.AsyncImage(
+                                    model = url,
+                                    contentDescription = label,
+                                    modifier = Modifier.size(22.dp).clickable { openBadge = label }
+                                )
+                            }
+                        }
+                    }
+                    openBadge?.let { Text(it, color = palette.textSecondary, fontSize = 12.sp) }
+                } else if (allBadges.isNotEmpty()) {
                     Spacer(Modifier.height(12.dp))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1156,6 +1188,23 @@ fun UserProfileSheet(
                     }
                 }
 
+                user.id.toLongOrNull()?.let { snowflake ->
+                    // Discord IDs start with milliseconds since 2015-01-01.
+                    val joined = java.time.Instant.ofEpochMilli((snowflake shr 22) + 1_420_070_400_000L)
+                        .atZone(java.time.ZoneId.systemDefault())
+                        .format(java.time.format.DateTimeFormatter.ofPattern("MMM d, yyyy"))
+                    Spacer(Modifier.height(10.dp))
+                    Text("Member Since", color = palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    val serverJoined = profile?.serverJoinedAt?.let { iso ->
+                        runCatching {
+                            java.time.OffsetDateTime.parse(iso).toInstant().atZone(java.time.ZoneId.systemDefault())
+                                .format(java.time.format.DateTimeFormatter.ofPattern("MMM d, yyyy"))
+                        }.getOrNull()
+                    }
+                    Text(if (serverJoined == null) joined else "$joined  •  Server: $serverJoined", color = palette.textPrimary, fontSize = 13.5.sp)
+                }
+
+
                 // Bio / About Me
                 profile?.bio?.takeIf { it.isNotBlank() }?.let { bioText ->
                     Spacer(Modifier.height(14.dp))
@@ -1166,9 +1215,9 @@ fun UserProfileSheet(
                     ) {
                         Column(modifier = Modifier.padding(12.dp)) {
                             Text(
-                                text = "ABOUT ME",
-                                color = palette.textMuted,
-                                fontSize = 10.5.sp,
+                                text = "Bio",
+                                color = palette.textPrimary,
+                                fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Spacer(Modifier.height(4.dp))
@@ -1197,7 +1246,7 @@ fun UserProfileSheet(
                     ) {
                         Column(modifier = Modifier.padding(12.dp)) {
                             Text(
-                                text = "ROLES (${matchedRoles.size})",
+                                text = "Roles",
                                 color = palette.textMuted,
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Bold

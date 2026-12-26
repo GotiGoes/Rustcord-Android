@@ -814,7 +814,7 @@ fun MainScreen(
                                         .filter { it.id in roleIds || it.id == state.channelGuildId }
                                         .fold(0L) { acc, r -> acc or r.permissions }
                                     val modBits = (1L shl 1) or (1L shl 2) or (1L shl 13) or (1L shl 40)
-                                    when {
+                                    val tag = when {
                                         userId == ownerId && RencordRegistry.OWNER_CROWN in state.enabledPlugins -> "👑"
                                         RencordRegistry.STAFF_TAG !in state.enabledPlugins -> null
                                         userId == ownerId -> "OWNER"
@@ -822,6 +822,22 @@ fun MainScreen(
                                         perms and modBits != 0L -> "MOD"
                                         else -> null
                                     }
+                                    val platforms = state.userPlatforms[userId].orEmpty()
+                                        .takeIf { RencordRegistry.PLATFORM_INDICATORS in state.enabledPlugins }
+                                        ?.split(",")
+                                        ?.mapNotNull { mapOf("desktop" to "🖥", "mobile" to "📱", "web" to "🌐")[it] }
+                                        ?.joinToString("")
+                                    val left = (state.timeouts["${state.channelGuildId}:$userId"] ?: 0L) - System.currentTimeMillis()
+                                    val timeout = if (left > 0 && RencordRegistry.TIMEOUT_DURATION in state.enabledPlugins) {
+                                        val mins = (left + 59_999) / 60_000
+                                        "⏳" + when {
+                                            mins >= 1440 -> "${mins / 1440}d"
+                                            mins >= 60 -> "${mins / 60}h"
+                                            else -> "${mins}m"
+                                        }
+                                    } else null
+                                    listOfNotNull(tag, platforms, timeout).filter { it.isNotEmpty() }
+                                        .joinToString(" ").ifEmpty { null }
                                 },
                                 memberRoleIds = activeMemberRoles,
                                 compactMode = state.compactMode,
@@ -1239,7 +1255,6 @@ fun MainScreen(
                         val serverCmds = state.channelGuildId?.let { state.guildSlashCommands[it] }.orEmpty()
                         (builtInSlashCommands + serverCmds)
                             .filter { it.name.lowercase().startsWith(slashQuery) || it.description.lowercase().contains(slashQuery) }
-                            .take(6)
                     }
                 }
 
@@ -1249,7 +1264,12 @@ fun MainScreen(
                         shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                        Column(
+                            modifier = Modifier
+                                .heightIn(max = 300.dp)
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
                             Text(
                                 text = "SLASH COMMANDS",
                                 color = LocalRustCordPalette.current.textMuted,
@@ -1257,7 +1277,26 @@ fun MainScreen(
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
                             )
-                            matchingSlashCommands.forEach { cmd ->
+                            // Bots first, grouped by app; built-ins last.
+                            val ordered = matchingSlashCommands.sortedBy { it.isBuiltIn }
+                            ordered.forEachIndexed { index, cmd ->
+                                if (index == 0 || ordered[index - 1].appName != cmd.appName) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    ) {
+                                        cmd.appIconUrl?.let {
+                                            AsyncImage(model = it, contentDescription = null, modifier = Modifier.size(18.dp).clip(CircleShape))
+                                            Spacer(Modifier.width(6.dp))
+                                        }
+                                        Text(
+                                            cmd.appName.ifBlank { "Built-In" },
+                                            color = LocalRustCordPalette.current.textPrimary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
@@ -2164,6 +2203,7 @@ fun MainScreen(
 
     state.inspectedUser?.let { profileUser ->
         UserProfileSheet(
+            activities = state.userActivities[profileUser.id].orEmpty(),
             user = profileUser,
             isSelf = profileUser.id == state.currentUser?.id,
             onDismiss = { viewModel.closeUserProfile() },
@@ -2326,6 +2366,10 @@ fun MainScreen(
         LaunchedEffect(state.channelGuildId) { state.channelGuildId?.let { viewModel.loadGuildEmojis(it) } }
         EmojiPickerSheet(
             title = "Insert Emoji",
+            otherServers = state.guilds
+                .filter { it.id != state.channelGuildId }
+                .mapNotNull { g -> state.guildEmojis[g.id]?.takeIf { it.isNotEmpty() }?.let { g.name to it } },
+            othersLocked = (state.currentUser?.premiumType ?: 0) == 0,
             recentEmojis = state.recentEmojis,
             customEmojis = state.channelGuildId?.let { state.guildEmojis[it] }.orEmpty(),
             onSelectEmoji = { em ->
@@ -3278,11 +3322,20 @@ private fun MessageFeed(
             val prevDate = prev?.let { formatDateDivider(it.timestamp) }
             val currDate = formatDateDivider(msg.timestamp)
             val showDateDivider = currDate.isNotEmpty() && currDate != prevDate
-            val grouped = !showDateDivider && prev != null && prev.author.id == msg.author.id && msg.referencedMessage == null
+            val grouped = !showDateDivider && prev != null && prev.author.id == msg.author.id && msg.referencedMessage == null &&
+                // As Discord does: a new header after a seven-minute gap.
+                runCatching {
+                    java.time.Duration.between(
+                        java.time.OffsetDateTime.parse(prev.timestamp),
+                        java.time.OffsetDateTime.parse(msg.timestamp)
+                    ).toMinutes() < 7
+                }.getOrDefault(true)
 
             if (showDateDivider) {
                 DateDivider(currDate)
             }
+            // Outside the row, so two ping highlights never touch.
+            if (!grouped && !showDateDivider) Spacer(Modifier.height(8.dp))
             val roleIdsForAuthor = msg.memberRoleIds.ifEmpty { memberRoleIds[msg.author.id].orEmpty() }
             val authorRoleColor = if (roleIdsForAuthor.isNotEmpty() && guildRoles.isNotEmpty()) {
                 val rset = roleIdsForAuthor.toSet()
@@ -3575,6 +3628,21 @@ private fun MessageRow(
                             Spacer(Modifier.width(6.dp))
                             Text(badge, color = LocalRustCordPalette.current.idle, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         }
+                        message.author.serverTag?.let { tag ->
+                            Spacer(Modifier.width(6.dp))
+                            Surface(shape = RoundedCornerShape(4.dp), color = LocalRustCordPalette.current.elevatedBg) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 4.dp)
+                                ) {
+                                    message.author.serverTagBadgeUrl?.let {
+                                        AsyncImage(model = it, contentDescription = null, modifier = Modifier.size(12.dp))
+                                        Spacer(Modifier.width(3.dp))
+                                    }
+                                    Text(tag, color = LocalRustCordPalette.current.textPrimary, fontSize = 10.sp, lineHeight = 14.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
                         if (message.author.bot) {
                             Spacer(Modifier.width(6.dp))
                             Surface(
@@ -3583,6 +3651,7 @@ private fun MessageRow(
                             ) {
                                 Text(
                                     "APP",
+                                    lineHeight = 12.sp,
                                     color = Color.White,
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.Bold,

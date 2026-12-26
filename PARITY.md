@@ -4,6 +4,8 @@ Compared against desktop RustCord's README and source. "Missing" means not found
 items were checked only by searching the code, so verify before planning work on them.
 
 ## Unreleased
+- Profile: Main, Board and Activity tabs (Activity shows live activity only)
+- Plugins:  ShowTimeoutDuration (from live events only)
 - Plugins: ServerDetails, ForceOwnerCrown, StaffTag (server-wide permissions only)
 - Server folders are imported from Discord (read-only)
 - TypingTweaks (partial): avatars and role colours in the typing indicator
@@ -62,8 +64,8 @@ items were checked only by searching the code, so verify before planning work on
 
 ## Still missing
 Needs Rust core / JNI work:
-- Data needed by plugins: ShowTimeoutDuration, 
-  PlatformIndicators, MessageLatency, BetterNsfwTag, ShowHiddenChannels
+- Data needed by plugins:  
+   MessageLatency, BetterNsfwTag, ShowHiddenChannels
 
 Kotlin only:
 - Vencord/BetterDiscord themes and QuickCSS

@@ -991,6 +991,23 @@ pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeGetFolders
 }
 
 #[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeGetGames(
+    mut env: JNIEnv,
+    _class: JClass,
+    ids: JString,
+) -> jstring {
+    let ids = get_string(&mut env, ids);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.get_games(&ids))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeGetGuild(
     mut env: JNIEnv,
     _class: JClass,

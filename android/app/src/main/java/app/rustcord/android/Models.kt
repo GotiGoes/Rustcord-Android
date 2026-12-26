@@ -9,7 +9,9 @@ data class DiscordUser(
     val globalName: String?,
     val avatar: String?,
     val bot: Boolean = false,
-    val premiumType: Int = 0
+    val premiumType: Int = 0,
+    val serverTag: String? = null,
+    val serverTagBadgeUrl: String? = null
 ) {
     val displayName: String
         get() = globalName?.takeIf { it.isNotBlank() } ?: username
@@ -226,6 +228,14 @@ object DiscordParsers {
         if (has(key) && !isNull(key)) optString(key) else null
 
     fun parseUser(obj: JSONObject): DiscordUser = DiscordUser(
+        serverTag = obj.optJSONObject("primary_guild")
+            ?.takeIf { it.optBoolean("identity_enabled", true) }?.optStr("tag"),
+        serverTagBadgeUrl = obj.optJSONObject("primary_guild")?.let { tag ->
+            val guildId = tag.optStr("identity_guild_id")
+            val badge = tag.optStr("badge")
+            if (guildId == null || badge == null) null
+            else "https://cdn.discordapp.com/clan-badges/$guildId/$badge.png?size=32"
+        },
         id = obj.optString("id"),
         username = obj.optString("username", "Unknown"),
         globalName = obj.optStr("global_name"),
@@ -549,7 +559,29 @@ object DiscordParsers {
         }.orEmpty()
         val premiumSince = o.optStr("premium_since")
 
+        val badgeIcons = o.optJSONArray("badges")?.let { arr ->
+            (0 until arr.length()).mapNotNull { i ->
+                val badge = arr.optJSONObject(i) ?: return@mapNotNull null
+                val icon = badge.optStr("icon")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                badge.optString("description") to "https://cdn.discordapp.com/badge-icons/$icon.png"
+            }
+        }.orEmpty()
+
+        val widgetArr = o.optJSONArray("widgets")
+        val widgets = (0 until (widgetArr?.length() ?: 0)).mapNotNull { i ->
+            val data = widgetArr?.optJSONObject(i)?.optJSONObject("data") ?: return@mapNotNull null
+            val games = data.optJSONArray("games") ?: return@mapNotNull null
+            ProfileWidget(data.optString("type"), (0 until games.length()).mapNotNull { j ->
+                games.optJSONObject(j)?.let { g ->
+                    WidgetGame(g.optString("game_id"), if (g.isNull("comment")) "" else g.optString("comment"))
+                }
+            })
+        }
+
         return DiscordUserProfile(
+            widgets = widgets,
+            badgeIcons = badgeIcons,
+            serverJoinedAt = guildMemberObj?.optStr("joined_at"),
             user = user,
             bannerHash = bannerHash,
             accentColor = accent,
@@ -694,12 +726,14 @@ object DiscordParsers {
     fun parseGuildCommands(o: JSONObject): List<SlashCommandItem> {
         val arr = o.optJSONArray("application_commands") ?: return emptyList()
         val apps = HashMap<String, String>()
+        val icons = HashMap<String, String>()
         o.optJSONArray("applications")?.let { appArr ->
             for (i in 0 until appArr.length()) {
                 val a = appArr.optJSONObject(i) ?: continue
                 val id = a.optString("id")
                 val name = a.optString("name")
                 if (id.isNotBlank() && name.isNotBlank()) apps[id] = name
+                a.optStr("icon")?.let { icons[id] = "https://cdn.discordapp.com/app-icons/$id/$it.png?size=64" }
             }
         }
         return (0 until arr.length()).mapNotNull { i ->
@@ -712,11 +746,13 @@ object DiscordParsers {
             SlashCommandItem(
                 id = id,
                 name = name,
-                description = if (!appName.isNullOrBlank()) "$appName • $desc" else desc,
+                description = desc,
+                appName = appName.orEmpty(),
+                appIconUrl = icons[c.optString("application_id")],
                 usage = "/$name ",
                 isBuiltIn = false
             )
-        }.take(60)
+        }.sortedBy { it.appName.lowercase() }
     }
 }
 
@@ -779,6 +815,12 @@ data class DiscordRole(
     val permissions: Long = 0L
 )
 
+data class WidgetGame(val gameId: String, val note: String)
+
+data class ProfileWidget(val kind: String, val games: List<WidgetGame>)
+
+data class ProfileActivity(val title: String, val lines: List<String>, val image: String?)
+
 data class GuildDetails(
     val ownerId: String,
     val members: Int,
@@ -800,7 +842,11 @@ data class DiscordUserProfile(
     val guildRoleIds: List<String> = emptyList(),
     val premiumSince: String? = null,
     val mutualGuildIds: List<String> = emptyList(),
-    val mutualFriends: List<DiscordUser> = emptyList()
+    val mutualFriends: List<DiscordUser> = emptyList(),
+    /** Description to icon URL, as Discord's profile lists them. */
+    val badgeIcons: List<Pair<String, String>> = emptyList(),
+    val serverJoinedAt: String? = null,
+    val widgets: List<ProfileWidget> = emptyList()
 ) {
     val bannerUrl: String?
         get() = bannerHash?.takeIf { it.isNotBlank() }?.let {
@@ -814,7 +860,9 @@ data class SlashCommandItem(
     val name: String,
     val description: String,
     val usage: String,
-    val isBuiltIn: Boolean = false
+    val isBuiltIn: Boolean = false,
+    val appName: String = "",
+    val appIconUrl: String? = null
 )
 
 

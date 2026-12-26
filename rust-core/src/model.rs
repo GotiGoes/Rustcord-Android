@@ -24,6 +24,9 @@ pub struct User {
     pub bot: bool,
     #[serde(default)]
     pub premium_type: Option<u8>,
+    /// The server tag shown beside the name; passed through to Kotlin.
+    #[serde(default)]
+    pub primary_guild: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

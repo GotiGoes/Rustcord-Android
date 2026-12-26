@@ -86,7 +86,8 @@ fun buildDiscordMarkdown(
     var spoilerIndex = 0
 
     // Preprocess line-level Markdown prefixes (headings, subtext, blockquotes) outside code blocks
-    val segments = splitCodeBlocks(raw)
+    // Keep the arm in Discord's /shrug, which escaping would swallow.
+    val segments = splitCodeBlocks(raw.replace("¯\\_(ツ)", "¯\\\\\\_(ツ)"))
     segments.forEach { (isCodeBlock, segText) ->
         if (isCodeBlock) {
             val rawInner = segText.removePrefix("```").removeSuffix("```")

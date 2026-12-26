@@ -174,6 +174,10 @@ data class RustCordUiState(
     val toastBanner: String? = null,
     val guildRoles: Map<String, List<DiscordRole>> = emptyMap(),
     val guildDetails: Map<String, GuildDetails> = emptyMap(),
+    val userPlatforms: Map<String, String> = emptyMap(),
+    val userActivities: Map<String, List<ProfileActivity>> = emptyMap(),
+    /** "guildId:userId" to the time the timeout ends. */
+    val timeouts: Map<String, Long> = emptyMap(),
     val memberRoleIds: Map<String, Map<String, List<String>>> = emptyMap(),
     val guildSlashCommands: Map<String, List<SlashCommandItem>> = emptyMap(),
     // Phase 11: Polls, Group DMs, Channel Edit, Bans, Audit Log, Custom Emojis/Stickers, Scheduler & Snippets
@@ -3434,7 +3438,62 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun rememberTimeout(guildId: String, userId: String, member: org.json.JSONObject?) {
+        if (member == null || guildId.isBlank() || userId.isBlank()) return
+        val until = if (member.isNull("communication_disabled_until")) 0L else runCatching {
+            java.time.OffsetDateTime.parse(member.optString("communication_disabled_until")).toInstant().toEpochMilli()
+        }.getOrDefault(0L)
+        val key = "$guildId:$userId"
+        _state.update {
+            it.copy(timeouts = if (until > System.currentTimeMillis()) it.timeouts + (key to until) else it.timeouts - key)
+        }
+    }
+
     private fun handleGatewayEvent(kind: String, payload: org.json.JSONObject) {
+        when (kind) {
+            "GUILD_EMOJIS" -> {
+                val arr = payload.optJSONArray("guilds")
+                val found = (0 until (arr?.length() ?: 0)).mapNotNull { i ->
+                    val g = arr?.optJSONObject(i) ?: return@mapNotNull null
+                    val emojis = g.optJSONArray("emojis") ?: return@mapNotNull null
+                    g.optString("id") to DiscordParsers.parseGuildEmojis(emojis)
+                }.toMap()
+                _state.update { it.copy(guildEmojis = it.guildEmojis + found) }
+            }
+            "PRESENCE_UPDATE" -> {
+                val entry = payload.optString("user_id") to payload.optString("platforms")
+                val arr = payload.optJSONArray("activities")
+                val activities = (0 until (arr?.length() ?: 0)).mapNotNull { i ->
+                    val a = arr?.optJSONObject(i) ?: return@mapNotNull null
+                    fun text(key: String) = if (a.isNull(key)) "" else a.optString(key)
+                    val verb = when (a.optInt("type")) {
+                        1 -> "Streaming "
+                        2 -> "Listening to "
+                        3 -> "Watching "
+                        5 -> "Competing in "
+                        else -> "Playing "
+                    }
+                    ProfileActivity(
+                        title = verb + text("name"),
+                        lines = listOf(text("details"), text("state")).filter { it.isNotBlank() },
+                        image = text("image").takeIf { it.startsWith("spotify:") }
+                            ?.let { "https://i.scdn.co/image/" + it.removePrefix("spotify:") }
+                    )
+                }
+                _state.update {
+                    it.copy(
+                        userPlatforms = it.userPlatforms + entry,
+                        userActivities = it.userActivities + (entry.first to activities)
+                    )
+                }
+            }
+            "GUILD_MEMBER_UPDATE" -> rememberTimeout(
+                payload.optString("guild_id"), payload.optJSONObject("user")?.optString("id").orEmpty(), payload
+            )
+            "MESSAGE_CREATE" -> rememberTimeout(
+                payload.optString("guild_id"), payload.optJSONObject("author")?.optString("id").orEmpty(), payload.optJSONObject("member")
+            )
+        }
         when (kind) {
             "STATUS" -> {
                 val st = when (payload.optString("state")) {

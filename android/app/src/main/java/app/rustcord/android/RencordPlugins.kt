@@ -56,6 +56,8 @@ object RencordRegistry {
     const val SERVER_DETAILS = "server_details"
     const val OWNER_CROWN = "force_owner_crown"
     const val STAFF_TAG = "staff_tag"
+    const val PLATFORM_INDICATORS = "platform_indicators"
+    const val TIMEOUT_DURATION = "show_timeout_duration"
     const val COPY_ATTACHMENT_LINKS = "copy_attachment_links"
     const val REVERSE_IMAGE_SEARCH = "reverse_image_search"
     const val ALWAYS_TRUST = "always_trust"
@@ -71,6 +73,8 @@ object RencordRegistry {
         RencordPluginMeta(SERVER_DETAILS, "ServerDetails", "Members, boosts and creation date in server info.", RencordCategory.UI, false),
         RencordPluginMeta(OWNER_CROWN, "ForceOwnerCrown", "Crown beside the server owner's messages.", RencordCategory.UI, false),
         RencordPluginMeta(STAFF_TAG, "StaffTag", "Tags admins and moderators beside their names.", RencordCategory.UI, false),
+        RencordPluginMeta(PLATFORM_INDICATORS, "PlatformIndicators", "Shows whether someone is on desktop, mobile or web.", RencordCategory.UI, false),
+        RencordPluginMeta(TIMEOUT_DURATION, "ShowTimeoutDuration", "Shows how long a timed-out member has left.", RencordCategory.UI, false),
         RencordPluginMeta(NO_MOSAIC, "NoMosaic", "Show multiple images separately instead of as a grid.", RencordCategory.UI, false),
         RencordPluginMeta(
             id = CLEAR_URLS,

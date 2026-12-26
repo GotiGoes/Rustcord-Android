@@ -1,5 +1,7 @@
 package app.rustcord.android.ui
 
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -22,7 +24,7 @@ import org.json.JSONObject
 @Composable
 private fun SectionTitle(text: String) {
     Spacer(Modifier.height(14.dp))
-    Text(text, color = LocalRustCordPalette.current.textMuted, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+    Text(text, color = LocalRustCordPalette.current.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
     Spacer(Modifier.height(4.dp))
 }
 
@@ -33,19 +35,42 @@ fun MutualsSection(
     onOpenUser: (DiscordUser) -> Unit
 ) {
     val palette = LocalRustCordPalette.current
+    var expanded by androidx.compose.runtime.remember(friends, serverNames) {
+        androidx.compose.runtime.mutableStateOf(false)
+    }
+    val summary = listOfNotNull(
+        friends.size.takeIf { it > 0 }?.let { "$it Mutual Friend" + if (it == 1) "" else "s" },
+        serverNames.size.takeIf { it > 0 }?.let { "$it Mutual Server" + if (it == 1) "" else "s" }
+    ).joinToString("  •  ")
+    if (summary.isNotEmpty()) {
+        androidx.compose.foundation.layout.Row(
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(vertical = 10.dp)
+        ) {
+            androidx.compose.foundation.layout.Row(
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy((-8).dp),
+                modifier = Modifier.padding(end = 8.dp)
+            ) {
+                friends.take(3).forEach { UserAvatar(it, size = 22) }
+            }
+            Text(summary, color = palette.textPrimary, fontSize = 13.5.sp)
+        }
+    }
+    if (!expanded) return
     if (friends.isNotEmpty()) {
-        SectionTitle("MUTUAL FRIENDS (${friends.size})")
+        SectionTitle("Mutual Friends")
         friends.forEach { friend ->
-            Text(
-                friend.displayName,
-                color = palette.textPrimary,
-                fontSize = 13.5.sp,
+            androidx.compose.foundation.layout.Row(
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth().clickable { onOpenUser(friend) }.padding(vertical = 6.dp)
-            )
+            ) {
+                UserAvatar(friend, size = 28)
+                Text(friend.displayName, color = palette.textPrimary, fontSize = 13.5.sp, modifier = Modifier.padding(start = 10.dp))
+            }
         }
     }
     if (serverNames.isNotEmpty()) {
-        SectionTitle("MUTUAL SERVERS (${serverNames.size})")
+        SectionTitle("Mutual Servers")
         serverNames.forEach {
             Text(it, color = palette.textPrimary, fontSize = 13.5.sp, modifier = Modifier.padding(vertical = 3.dp))
         }

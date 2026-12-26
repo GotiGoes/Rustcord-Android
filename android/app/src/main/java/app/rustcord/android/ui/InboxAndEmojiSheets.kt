@@ -381,7 +381,9 @@ fun EmojiPickerSheet(
     recentEmojis: List<String>,
     customEmojis: List<DiscordCustomEmoji> = emptyList(),
     onSelectEmoji: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    otherServers: List<Pair<String, List<DiscordCustomEmoji>>> = emptyList(),
+    othersLocked: Boolean = true
 ) {
     val palette = LocalRustCordPalette.current
     var query by remember { mutableStateOf("") }
@@ -452,7 +454,7 @@ fun EmojiPickerSheet(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(260.dp)
+                    .height(340.dp)
                     .padding(bottom = 16.dp)
             ) {
                 if ((selectedCategory == "Server" || query.isNotBlank()) && filteredCustomEmojis.isNotEmpty()) {
@@ -472,6 +474,31 @@ fun EmojiPickerSheet(
                                 model = ce.cdnUrl,
                                 contentDescription = ce.name,
                                 modifier = Modifier.size(30.dp)
+                            )
+                        }
+                    }
+                }
+                if (selectedCategory == "Server" || query.isNotBlank()) {
+                    otherServers.forEach { (server, all) ->
+                        val shown = all.filter { it.name.contains(query.trim(), ignoreCase = true) }
+                        if (shown.isEmpty()) return@forEach
+                        item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                            Text(
+                                if (othersLocked) "$server  🔒 Nitro" else server,
+                                color = palette.textSecondary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        items(shown, key = { "oe_${it.id}" }) { ce ->
+                            AsyncImage(
+                                model = ce.cdnUrl,
+                                contentDescription = ce.name,
+                                alpha = if (othersLocked) 0.4f else 1f,
+                                modifier = Modifier.size(38.dp).clickable(enabled = !othersLocked) {
+                                    onSelectEmoji(ce.insertSyntax)
+                                    onDismiss()
+                                }
                             )
                         }
                     }

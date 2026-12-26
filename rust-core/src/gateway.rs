@@ -84,6 +84,9 @@ struct ResumeState {
     seq: Option<u64>,
 }
 
+static LAST_PLATFORMS: std::sync::Mutex<Option<std::collections::HashMap<String, String>>> =
+    std::sync::Mutex::new(None);
+
 struct PresenceState {
     status: String,
     custom_text: Option<String>,
@@ -531,6 +534,18 @@ async fn run_session(
 
                         match event_name {
                             "READY" => {
+                                if let Ok(mut seen) = LAST_PLATFORMS.lock() {
+                                    *seen = None;
+                                }
+                                // READY already carries every server's emoji; pass those on
+                                // so the picker needs no request per server.
+                                let guilds: Vec<_> = data["guilds"]
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .map(|g| json!({ "id": g["id"], "emojis": g["emojis"] }))
+                                    .collect();
+                                push_event(event_queue, "GUILD_EMOJIS", json!({ "guilds": guilds }));
                                 *backoff_secs = 1;
                                 if let Some(sid) = data.get("session_id").and_then(|s| s.as_str()) {
                                     resume.session_id = Some(sid.to_string());
@@ -639,6 +654,44 @@ async fn run_session(
                             | "CALL_DELETE"
                             | "VOICE_CHANNEL_EFFECT_SEND" => {
                                 push_event(event_queue, event_name, data);
+                            }
+                            "GUILD_MEMBER_UPDATE" => {
+                                push_event(event_queue, event_name, data);
+                            }
+                            "PRESENCE_UPDATE" => {
+                                // Very frequent: forward only when someone's platforms change.
+                                let user_id = data["user"]["id"].as_str().unwrap_or_default().to_string();
+                                let platforms: Vec<&str> = ["desktop", "mobile", "web"]
+                                    .into_iter()
+                                    .filter(|p| data["client_status"].get(*p).is_some())
+                                    .collect();
+                                let joined = platforms.join(",");
+                                // Type 4 is the custom status, not an activity.
+                                let activities: Vec<_> = data["activities"]
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .filter(|a| a["type"] != 4)
+                                    .map(|a| json!({
+                                        "type": a["type"],
+                                        "name": a["name"],
+                                        "details": a["details"],
+                                        "state": a["state"],
+                                        "image": a["assets"]["large_image"]
+                                    }))
+                                    .collect();
+                                let seen_value = format!("{joined}{}", json!(activities));
+                                let changed = LAST_PLATFORMS.lock().map_or(false, |mut seen| {
+                                    let seen = seen.get_or_insert_with(Default::default);
+                                    seen.insert(user_id.clone(), seen_value.clone()).as_ref() != Some(&seen_value)
+                                });
+                                if changed && !user_id.is_empty() {
+                                    push_event(
+                                        event_queue,
+                                        event_name,
+                                        json!({ "user_id": user_id, "platforms": joined, "activities": activities }),
+                                    );
+                                }
                             }
                             "GUILD_CREATE" | "GUILD_UPDATE" | "GUILD_DELETE" => {
                                 // Only lightweight guild fields are needed; full GUILD_CREATE can be megabytes.

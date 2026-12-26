@@ -801,6 +801,18 @@ impl DiscordHttp {
         }
     }
 
+    /// `GET /games?game_ids=…` for a comma-separated list, as desktop RustCord asks.
+    pub async fn get_games(&self, ids: &str) -> Result<Value> {
+        let query: Vec<String> = ids
+            .split(',')
+            .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+            .take(20)
+            .map(|id| format!("game_ids={id}"))
+            .collect();
+        let path = format!("/games?{}", query.join("&"));
+        self.request_json(Method::GET, &path, None).await
+    }
+
     pub async fn get_guild(&self, guild_id: &str) -> Result<Value> {
         let path = format!("/guilds/{}?with_counts=true", guild_id);
         self.request_json(Method::GET, &path, None).await
