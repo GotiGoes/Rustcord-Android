@@ -1,6 +1,7 @@
 //! JNI entrypoints exposing RustCord's Discord REST v9 & Gateway v9 engine to Android Kotlin.
 
 mod fingerprint;
+mod folders;
 mod gateway;
 mod http;
 mod model;
@@ -967,6 +968,38 @@ pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeCreateInvi
     let res = match current_http() {
         Ok(h) => runtime()
             .block_on(h.create_invite(&cid, max_age, max_uses))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeGetFolders(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.server_folders())
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeGetGuild(
+    mut env: JNIEnv,
+    _class: JClass,
+    guild_id: JString,
+) -> jstring {
+    let gid = get_string(&mut env, guild_id);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.get_guild(&gid))
             .map(ok_json)
             .unwrap_or_else(err_json),
         Err(e) => err_json(e),

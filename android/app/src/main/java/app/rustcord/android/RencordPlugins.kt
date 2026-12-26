@@ -53,6 +53,9 @@ object RencordRegistry {
     const val TEXT_REPLACE = "text_replace"
     const val SEND_TIMESTAMPS = "send_timestamps"
     const val REPLY_TIMESTAMP = "reply_timestamp"
+    const val SERVER_DETAILS = "server_details"
+    const val OWNER_CROWN = "force_owner_crown"
+    const val STAFF_TAG = "staff_tag"
     const val COPY_ATTACHMENT_LINKS = "copy_attachment_links"
     const val REVERSE_IMAGE_SEARCH = "reverse_image_search"
     const val ALWAYS_TRUST = "always_trust"
@@ -65,6 +68,9 @@ object RencordRegistry {
         RencordPluginMeta(COPY_ATTACHMENT_LINKS, "CopyAttachmentLinks", "Copy a message's attachment links (spoilers excluded).", RencordCategory.CHAT, false),
         RencordPluginMeta(REVERSE_IMAGE_SEARCH, "ReverseImageSearch", "Search an opened picture with Google Lens, Yandex, TinEye and more.", RencordCategory.UI, false),
         RencordPluginMeta(ALWAYS_TRUST, "AlwaysTrust", "Open links to other sites without the Leaving RustCord prompt.", RencordCategory.PRIVACY, false),
+        RencordPluginMeta(SERVER_DETAILS, "ServerDetails", "Members, boosts and creation date in server info.", RencordCategory.UI, false),
+        RencordPluginMeta(OWNER_CROWN, "ForceOwnerCrown", "Crown beside the server owner's messages.", RencordCategory.UI, false),
+        RencordPluginMeta(STAFF_TAG, "StaffTag", "Tags admins and moderators beside their names.", RencordCategory.UI, false),
         RencordPluginMeta(NO_MOSAIC, "NoMosaic", "Show multiple images separately instead of as a grid.", RencordCategory.UI, false),
         RencordPluginMeta(
             id = CLEAR_URLS,

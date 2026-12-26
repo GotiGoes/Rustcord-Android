@@ -463,7 +463,8 @@ object DiscordParsers {
         id = o.optString("id"),
         name = o.optString("name", "Role"),
         color = o.optInt("color", 0),
-        position = o.optInt("position", 0)
+        position = o.optInt("position", 0),
+        permissions = o.optString("permissions").toLongOrNull() ?: 0L
     )
 
     fun parseRoles(arr: JSONArray): List<DiscordRole> =
@@ -774,7 +775,17 @@ data class DiscordRole(
     val id: String,
     val name: String,
     val color: Int,
-    val position: Int
+    val position: Int,
+    val permissions: Long = 0L
+)
+
+data class GuildDetails(
+    val ownerId: String,
+    val members: Int,
+    val online: Int,
+    val boosts: Int,
+    val boostTier: Int,
+    val description: String
 )
 
 data class DiscordUserProfile(

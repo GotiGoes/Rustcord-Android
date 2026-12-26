@@ -83,6 +83,8 @@ data class RustCordUiState(
     val isLoadingThreads: Boolean = false,
     val forwardingMessage: DiscordMessage? = null,
     val typingUsers: Map<String, Long> = emptyMap(),
+    val typingAvatars: Map<String, DiscordUser> = emptyMap(),
+    val typingRoles: Map<String, Set<String>> = emptyMap(),
     val compactMode: Boolean = false,
     val themeMode: String = "dark",
     val accentColor: String = "blurple",
@@ -171,6 +173,7 @@ data class RustCordUiState(
     val lastCreatedInviteUrl: String? = null,
     val toastBanner: String? = null,
     val guildRoles: Map<String, List<DiscordRole>> = emptyMap(),
+    val guildDetails: Map<String, GuildDetails> = emptyMap(),
     val memberRoleIds: Map<String, Map<String, List<String>>> = emptyMap(),
     val guildSlashCommands: Map<String, List<SlashCommandItem>> = emptyMap(),
     // Phase 11: Polls, Group DMs, Channel Edit, Bans, Audit Log, Custom Emojis/Stickers, Scheduler & Snippets
@@ -326,6 +329,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
     @Volatile private var pendingNotificationTarget: Pair<String, String?>? = null
     private var retryingOutbox: Boolean = false
     private var lastTypingSentMs: Long = 0L
+    private val selfLeftGuilds = mutableSetOf<String>()
     private var hasConnectedOnce: Boolean = false
 
     fun setAppInForeground(inForeground: Boolean) {
@@ -692,6 +696,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
             }
 
             dataLoaded = true
+            syncServerFolders()
             val pendingNotif = pendingNotificationTarget
             if (pendingNotif != null) {
                 pendingNotificationTarget = null
@@ -755,6 +760,23 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
 
     /** Roles, commands, emojis and stickers; safe to call repeatedly. */
     fun loadGuildData(guildId: String) {
+        val wantsDetails = listOf(RencordRegistry.SERVER_DETAILS, RencordRegistry.OWNER_CROWN, RencordRegistry.STAFF_TAG)
+            .any { it in _state.value.enabledPlugins }
+        if (wantsDetails && !_state.value.guildDetails.containsKey(guildId)) {
+            viewModelScope.launch {
+                RustCordBridge.getGuild(guildId).onSuccess { o ->
+                    val details = GuildDetails(
+                        ownerId = o.optString("owner_id"),
+                        members = o.optInt("approximate_member_count"),
+                        online = o.optInt("approximate_presence_count"),
+                        boosts = o.optInt("premium_subscription_count"),
+                        boostTier = o.optInt("premium_tier"),
+                        description = if (o.isNull("description")) "" else o.optString("description")
+                    )
+                    _state.update { it.copy(guildDetails = it.guildDetails + (guildId to details)) }
+                }
+            }
+        }
         if (!_state.value.guildRoles.containsKey(guildId)) {
             viewModelScope.launch {
                 RustCordBridge.getGuildRoles(guildId).onSuccess { roles ->
@@ -2509,6 +2531,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun leaveGuild(guildId: String) {
+        selfLeftGuilds += guildId
         viewModelScope.launch {
             RustCordBridge.leaveGuild(guildId)
                 .onSuccess {
@@ -2615,9 +2638,37 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    /** Imports Discord's folders, keeping the ones made on this phone. */
+    private fun syncServerFolders() {
+        viewModelScope.launch {
+            RustCordBridge.getFolders().onSuccess { arr ->
+                val local = _state.value.serverFolders.filterNot { it.id.startsWith("discord_") }
+                val taken = local.flatMap { it.guildIds }.toSet()
+                val synced = (0 until arr.length()).mapNotNull { i ->
+                    val o = arr.getJSONObject(i)
+                    val ids = o.getJSONArray("guild_ids")
+                    val guildIds = (0 until ids.length()).map { ids.getString(it) }.filterNot { it in taken }
+                    if (guildIds.isEmpty()) null else ServerFolder(
+                        id = "discord_" + o.getString("id"),
+                        name = o.optString("name").ifBlank { "Folder" },
+                        colorHex = 0xFF000000L or (if (o.isNull("color")) 0x5865F2L else o.getLong("color")),
+                        guildIds = guildIds
+                    )
+                }
+                val next = synced + local
+                storage.saveServerFolders(next)
+                _state.update { it.copy(serverFolders = next) }
+            }
+        }
+    }
+
     fun toggleFolderExpanded(folderId: String) {
         val next = _state.value.expandedFolderIds.toMutableSet()
-        if (folderId in next) next.remove(folderId) else next.add(folderId)
+        // BetterFolders: only one folder stays open at a time.
+        if (!next.remove(folderId)) {
+            next.clear()
+            next.add(folderId)
+        }
         _state.update { it.copy(expandedFolderIds = next) }
     }
 
@@ -3753,6 +3804,8 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
             "GUILD_DELETE" -> {
                 val gid = payload.optString("id")
                 if (gid.isNotBlank() && !payload.optBoolean("unavailable", false)) {
+                    val lost = _state.value.guilds.firstOrNull { it.id == gid }
+                    if (!selfLeftGuilds.remove(gid) && lost != null) showToast("You’re no longer in ${lost.name}")
                     _state.update { cur ->
                         val wasSelected = cur.selectedGuildId == gid
                         cur.copy(
@@ -3994,8 +4047,14 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                         ?: userCache[uid]
                         ?: _state.value.selectedChannel?.recipients?.firstOrNull { it.id == uid }
                     val name = resolved?.displayName ?: "Someone"
+                    val roles = payload.optJSONObject("member")?.optJSONArray("roles")
+                    val roleIds = (0 until (roles?.length() ?: 0)).map { roles!!.optString(it) }.toSet()
                     _state.update { cur ->
-                        cur.copy(typingUsers = cur.typingUsers + (name to System.currentTimeMillis()))
+                        cur.copy(
+                            typingRoles = cur.typingRoles + (name to roleIds),
+                            typingUsers = cur.typingUsers + (name to System.currentTimeMillis()),
+                            typingAvatars = if (resolved != null) cur.typingAvatars + (name to resolved) else cur.typingAvatars - name
+                        )
                     }
                 }
             }

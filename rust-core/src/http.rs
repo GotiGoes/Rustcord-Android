@@ -801,6 +801,11 @@ impl DiscordHttp {
         }
     }
 
+    pub async fn get_guild(&self, guild_id: &str) -> Result<Value> {
+        let path = format!("/guilds/{}?with_counts=true", guild_id);
+        self.request_json(Method::GET, &path, None).await
+    }
+
     pub async fn get_guild_roles(&self, guild_id: &str) -> Result<Value> {
         let path = format!("/guilds/{}/roles", guild_id);
         self.request_json(Method::GET, &path, None).await
@@ -932,6 +937,33 @@ impl DiscordHttp {
             "unique": true
         });
         self.request_json(Method::POST, &path, Some(body)).await
+    }
+
+    pub async fn server_folders(&self) -> Result<Value> {
+        use base64::Engine as _;
+        let v = self
+            .request_json(Method::GET, "/users/@me/settings-proto/1", None)
+            .await?;
+        let b64 = v.get("settings").and_then(Value::as_str).unwrap_or_default();
+        let folders = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .ok()
+            .and_then(|bytes| crate::folders::decode(&bytes));
+        // A decode failure must not look like "no folders".
+        let folders = folders.ok_or_else(|| anyhow!("couldn't read server folders"))?;
+        Ok(Value::Array(
+            folders
+                .into_iter()
+                .map(|f| {
+                    json!({
+                        "id": f.id.to_string(),
+                        "name": f.name,
+                        "color": f.color,
+                        "guild_ids": f.guild_ids.iter().map(u64::to_string).collect::<Vec<_>>(),
+                    })
+                })
+                .collect(),
+        ))
     }
 
     pub async fn leave_guild(&self, guild_id: &str) -> Result<Value> {

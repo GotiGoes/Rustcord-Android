@@ -808,6 +808,21 @@ fun MainScreen(
                                 userLookup = userLookup,
                                 channelLookup = channelLookup,
                                 guildRoles = activeGuildRoles,
+                                staffBadge = { userId, roleIds ->
+                                    val ownerId = state.channelGuildId?.let { state.guildDetails[it]?.ownerId }
+                                    val perms = activeGuildRoles
+                                        .filter { it.id in roleIds || it.id == state.channelGuildId }
+                                        .fold(0L) { acc, r -> acc or r.permissions }
+                                    val modBits = (1L shl 1) or (1L shl 2) or (1L shl 13) or (1L shl 40)
+                                    when {
+                                        userId == ownerId && RencordRegistry.OWNER_CROWN in state.enabledPlugins -> "👑"
+                                        RencordRegistry.STAFF_TAG !in state.enabledPlugins -> null
+                                        userId == ownerId -> "OWNER"
+                                        perms and (1L shl 3) != 0L -> "ADMIN"
+                                        perms and modBits != 0L -> "MOD"
+                                        else -> null
+                                    }
+                                },
                                 memberRoleIds = activeMemberRoles,
                                 compactMode = state.compactMode,
                                 fontScale = state.fontScale,
@@ -854,7 +869,12 @@ fun MainScreen(
 
                 // Typing indicator
                 if (state.showTypingIndicators && state.typingUsers.isNotEmpty()) {
-                    TypingRow(state.typingUsers.keys.toList())
+                    val typingGuildRoles = state.channelGuildId?.let { state.guildRoles[it] }.orEmpty()
+                    val typingColors = state.typingRoles.mapNotNull { (name, ids) ->
+                        typingGuildRoles.firstOrNull { it.id in ids && it.color != 0 }
+                            ?.let { name to Color(0xFF000000L or it.color.toLong()) }
+                    }.toMap()
+                    TypingRow(state.typingUsers.keys.toList(), state.typingAvatars, typingColors)
                 }
 
                 // Live @Member and #Channel Mention Autocomplete Tray
@@ -2529,9 +2549,13 @@ private fun DiscordDrawerContent(
                 state.serverFolders.forEach { folder ->
                     val expanded = folder.id in state.expandedFolderIds
                     item(key = "folder_${folder.id}") {
+                        val members = state.guilds.filter { it.id in folder.guildIds }
+                        val channels = members.flatMap { state.guildChannels[it.id].orEmpty() }
                         RailIcon(
                             selected = expanded,
-                            onClick = { onToggleFolderExpanded(folder.id) }
+                            onClick = { onToggleFolderExpanded(folder.id) },
+                            unread = !expanded && channels.any { it.id in state.unreadChannelIds },
+                            mentions = if (expanded) 0 else channels.sumOf { state.mentionCounts[it.id] ?: 0 }
                         ) {
                             Box(
                                 contentAlignment = Alignment.Center,
@@ -2539,12 +2563,34 @@ private fun DiscordDrawerContent(
                                     .fillMaxSize()
                                     .background(Color(folder.colorHex).copy(alpha = 0.28f))
                             ) {
-                                Icon(
-                                    if (expanded) Icons.Rounded.FolderOpen else Icons.Rounded.Folder,
-                                    contentDescription = folder.name,
-                                    tint = Color(folder.colorHex),
-                                    modifier = Modifier.size(22.dp)
-                                )
+                                if (expanded || members.isEmpty()) {
+                                    Icon(
+                                        if (expanded) Icons.Rounded.FolderOpen else Icons.Rounded.Folder,
+                                        contentDescription = folder.name,
+                                        tint = Color(folder.colorHex),
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                } else {
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        members.take(4).chunked(2).forEach { pair ->
+                                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                pair.forEach { g ->
+                                                    Box(
+                                                        contentAlignment = Alignment.Center,
+                                                        modifier = Modifier.size(18.dp).clip(CircleShape)
+                                                            .background(LocalRustCordPalette.current.chatBg)
+                                                    ) {
+                                                        if (g.iconUrl != null) {
+                                                            AsyncImage(model = g.iconUrl, contentDescription = g.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                                        } else {
+                                                            Text(g.initials.take(1), color = LocalRustCordPalette.current.textPrimary, fontSize = 9.sp)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -3123,7 +3169,8 @@ private fun MessageFeed(
     onVideoClick: (String, String) -> Unit,
     onUserClick: (DiscordUser) -> Unit,
     onReplyMessage: (DiscordMessage) -> Unit,
-    onAddReactionTo: (DiscordMessage) -> Unit
+    onAddReactionTo: (DiscordMessage) -> Unit,
+    staffBadge: (String, Set<String>) -> String? = { _, _ -> null }
 ) {
     val channelId = channel.id
     val listState = rememberLazyListState()
@@ -3249,6 +3296,7 @@ private fun MessageFeed(
                 } else Modifier
             ) {
             MessageRow(
+                badge = staffBadge(msg.author.id, roleIdsForAuthor.toSet()),
                 message = msg,
                 currentUserId = currentUserId,
                 grouped = grouped,
@@ -3346,6 +3394,7 @@ private fun DateDivider(dateText: String) {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MessageRow(
+    badge: String? = null,
     message: DiscordMessage,
     currentUserId: String?,
     grouped: Boolean,
@@ -3521,6 +3570,10 @@ private fun MessageRow(
                                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                                 )
                             }
+                        }
+                        if (badge != null) {
+                            Spacer(Modifier.width(6.dp))
+                            Text(badge, color = LocalRustCordPalette.current.idle, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         }
                         if (message.author.bot) {
                             Spacer(Modifier.width(6.dp))

@@ -1,5 +1,6 @@
 package app.rustcord.android.ui
 
+import app.rustcord.android.DiscordUser
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
@@ -234,7 +235,7 @@ fun ReactionBar(
 }
 
 @Composable
-fun TypingRow(names: List<String>) {
+fun TypingRow(names: List<String>, users: Map<String, DiscordUser> = emptyMap(), colors: Map<String, Color> = emptyMap()) {
     val palette = LocalRustCordPalette.current
     val phase by rememberInfiniteTransition(label = "typing").animateFloat(
         initialValue = 0f,
@@ -265,7 +266,25 @@ fun TypingRow(names: List<String>) {
             }
         }
         Spacer(Modifier.width(6.dp))
-        Text(text, color = palette.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+        val typers = names.take(3).mapNotNull { users[it] }
+        if (typers.isNotEmpty()) {
+            Row(horizontalArrangement = Arrangement.spacedBy((-6).dp)) {
+                typers.forEach { UserAvatar(it, size = 18) }
+            }
+            Spacer(Modifier.width(6.dp))
+        }
+        val styled = androidx.compose.ui.text.buildAnnotatedString {
+            append(text)
+            var from = 0
+            if (names.size <= 3) names.forEach { n ->
+                val at = text.indexOf(n, from)
+                if (at >= 0) {
+                    from = at + n.length
+                    colors[n]?.let { addStyle(androidx.compose.ui.text.SpanStyle(color = it), at, from) }
+                }
+            }
+        }
+        Text(styled, color = palette.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
     }
 }
 

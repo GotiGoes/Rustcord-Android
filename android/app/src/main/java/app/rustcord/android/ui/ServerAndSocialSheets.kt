@@ -379,6 +379,19 @@ fun ServerInfoAndSettingsSheet(
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(guild.name, color = palette.textPrimary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                    val details = state.guildDetails[guild.id]
+                    if (details != null && app.rustcord.android.RencordRegistry.SERVER_DETAILS in state.enabledPlugins) {
+                        val created = guild.id.toLongOrNull()?.let {
+                            java.text.DateFormat.getDateInstance().format(java.util.Date((it shr 22) + 1420070400000L))
+                        }.orEmpty()
+                        Text(
+                            "${details.members} members · ${details.online} online\n" +
+                                "Level ${details.boostTier} · ${details.boosts} boosts · Created $created" +
+                                if (details.description.isBlank()) "" else "\n${details.description}",
+                            color = palette.textSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
                     Text(
                         "${channels.size} channels • ${roles.size} roles",
                         color = palette.textMuted,

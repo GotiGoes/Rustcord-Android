@@ -3,6 +3,13 @@
 Compared against desktop RustCord's README and source. "Missing" means not found on Android; some
 items were checked only by searching the code, so verify before planning work on them.
 
+## Unreleased
+- Plugins: ServerDetails, ForceOwnerCrown, StaffTag (server-wide permissions only)
+- Server folders are imported from Discord (read-only)
+- TypingTweaks (partial): avatars and role colours in the typing indicator
+- BetterFolders (partial): one open folder at a time, icon previews and badges on closed folders
+- RelationshipNotifier (partial): notice when you lose access to a server while connected
+
 ## Added in 1.27.0 (UI)
 - Full-screen Discover with server cards
 - Own profile from the user bar, with status, Edit Profile and Member Since
@@ -55,12 +62,12 @@ items were checked only by searching the code, so verify before planning work on
 
 ## Still missing
 Needs Rust core / JNI work:
-- Data needed by plugins: ShowTimeoutDuration, ForceOwnerCrown, StaffTag, ServerDetails,
+- Data needed by plugins: ShowTimeoutDuration, 
   PlatformIndicators, MessageLatency, BetterNsfwTag, ShowHiddenChannels
 
 Kotlin only:
 - Vencord/BetterDiscord themes and QuickCSS
 - App languages (only English string resources)
-- CustomRPC, MusicRichPresence, RelationshipNotifier, BetterFolders, TypingTweaks
+- CustomRPC, MusicRichPresence, RelationshipNotifier (friends, offline changes), writing folder changes back to Discord
 
 Desktop-only by nature: tray, global keybinds, game overlay, autostart, window themes.

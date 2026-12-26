@@ -77,6 +77,8 @@ object RustCordBridge {
     @JvmStatic private external fun nativeGetInvite(code: String): String
     @JvmStatic private external fun nativeAcceptInvite(code: String): String
     @JvmStatic private external fun nativeCreateInvite(channelId: String, maxAge: Int, maxUses: Int): String
+    @JvmStatic private external fun nativeGetFolders(): String
+    @JvmStatic private external fun nativeGetGuild(guildId: String): String
     @JvmStatic private external fun nativeLeaveGuild(guildId: String): String
     @JvmStatic private external fun nativeCreateChannel(guildId: String, name: String, channelType: Int): String
     @JvmStatic private external fun nativeKickMember(guildId: String, userId: String): String
@@ -412,6 +414,14 @@ object RustCordBridge {
                 "https://discord.gg/$code"
             }
         }
+
+    suspend fun getFolders(): Result<JSONArray> = withContext(Dispatchers.IO) {
+        unwrapArray(nativeGetFolders())
+    }
+
+    suspend fun getGuild(guildId: String): Result<JSONObject> = withContext(Dispatchers.IO) {
+        unwrapObject(nativeGetGuild(guildId))
+    }
 
     suspend fun leaveGuild(guildId: String): Result<Unit> = withContext(Dispatchers.IO) {
         unwrapUnit(nativeLeaveGuild(guildId))
