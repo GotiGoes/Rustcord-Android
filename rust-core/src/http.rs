@@ -528,6 +528,21 @@ impl DiscordHttp {
         Ok(())
     }
 
+    pub async fn ack_message(&self, channel_id: &str, message_id: &str) -> Result<()> {
+        let path = format!("/channels/{}/messages/{}/ack", channel_id, message_id);
+        self.request_json(Method::POST, &path, Some(json!({ "token": null }))).await?;
+        Ok(())
+    }
+
+    /// First 100 users who reacted with `emoji`.
+    pub async fn reaction_users(&self, channel_id: &str, message_id: &str, emoji: &str) -> Result<Value> {
+        let path = format!(
+            "/channels/{}/messages/{}/reactions/{}?limit=100",
+            channel_id, message_id, url_encode(emoji)
+        );
+        self.request_json(Method::GET, &path, None).await
+    }
+
     pub async fn open_dm(&self, recipient_id: &str) -> Result<Channel> {
         let v = self
             .request_json(

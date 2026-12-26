@@ -31,20 +31,26 @@ private val INLINE_TOKEN_REGEX = Regex(
 
 private val CUSTOM_EMOJI_REGEX = Regex("<(a?):[a-zA-Z0-9_]+:(\\d+)>")
 
-fun customEmojiInlineContent(raw: String, fontScale: Float): Map<String, InlineTextContent> =
-    CUSTOM_EMOJI_REGEX.findAll(raw).associate { match ->
+// Like Discord, a message made only of custom emoji shows them large.
+fun isEmojiOnly(raw: String): Boolean =
+    CUSTOM_EMOJI_REGEX.containsMatchIn(raw) && CUSTOM_EMOJI_REGEX.replace(raw, "").isBlank()
+
+fun customEmojiInlineContent(raw: String, fontScale: Float): Map<String, InlineTextContent> {
+    val side = (if (isEmojiOnly(raw)) 48f else 20f) * fontScale
+    return CUSTOM_EMOJI_REGEX.findAll(raw).associate { match ->
         val (animated, id) = match.destructured
         val ext = if (animated == "a") "gif" else "png"
         "emoji_$id" to InlineTextContent(
-            Placeholder((18f * fontScale).sp, (18f * fontScale).sp, PlaceholderVerticalAlign.TextCenter)
+            Placeholder(side.sp, side.sp, PlaceholderVerticalAlign.TextCenter)
         ) { alt ->
             AsyncImage(
-                model = "https://cdn.discordapp.com/emojis/$id.$ext?size=48",
+                model = "https://cdn.discordapp.com/emojis/$id.$ext?size=128",
                 contentDescription = alt,
                 modifier = Modifier.fillMaxSize()
             )
         }
     }
+}
 
 fun buildDiscordMarkdown(
     raw: String,

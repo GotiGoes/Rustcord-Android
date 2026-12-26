@@ -506,7 +506,7 @@ fun StickerPickerSheet(
                                     model = sticker.imageUrl,
                                     contentDescription = sticker.name,
                                     contentScale = ContentScale.Fit,
-                                    modifier = Modifier.size(72.dp)
+                                    modifier = Modifier.size(96.dp)
                                 )
                                 Spacer(Modifier.height(4.dp))
                                 Text(

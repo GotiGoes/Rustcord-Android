@@ -41,7 +41,7 @@ fun StickerRow(stickers: List<DiscordSticker>) {
                     contentDescription = sticker.name,
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
-                        .size(120.dp)
+                        .size(200.dp)
                         .clip(RoundedCornerShape(8.dp))
                 )
             } else {

@@ -35,6 +35,8 @@ object RustCordBridge {
     @JvmStatic private external fun nativeEditMessage(channelId: String, messageId: String, content: String): String
     @JvmStatic private external fun nativeDeleteMessage(channelId: String, messageId: String): String
     @JvmStatic private external fun nativeToggleReaction(channelId: String, messageId: String, emoji: String, add: Boolean): String
+    @JvmStatic private external fun nativeAckMessage(channelId: String, messageId: String): String
+    @JvmStatic private external fun nativeGetReactionUsers(channelId: String, messageId: String, emoji: String): String
     @JvmStatic private external fun nativeTriggerTyping(channelId: String): String
     @JvmStatic private external fun nativeUpdatePresence(status: String, customText: String)
     @JvmStatic private external fun nativeSearchMessages(guildId: String, query: String): String
@@ -209,6 +211,19 @@ object RustCordBridge {
     suspend fun toggleReaction(channelId: String, messageId: String, emoji: String, add: Boolean): Result<Unit> =
         withContext(Dispatchers.IO) {
             unwrapUnit(nativeToggleReaction(channelId, messageId, emoji, add))
+        }
+
+    suspend fun ackMessage(channelId: String, messageId: String): Result<Unit> =
+        withContext(Dispatchers.IO) { unwrapUnit(nativeAckMessage(channelId, messageId)) }
+
+    suspend fun getReactionUsers(channelId: String, messageId: String, emoji: String): Result<List<String>> =
+        withContext(Dispatchers.IO) {
+            unwrapArray(nativeGetReactionUsers(channelId, messageId, emoji)).map { arr ->
+                (0 until arr.length()).map { i ->
+                    val u = arr.getJSONObject(i)
+                    if (u.isNull("global_name")) u.optString("username") else u.optString("global_name")
+                }
+            }
         }
 
     suspend fun triggerTyping(channelId: String): Unit = withContext(Dispatchers.IO) {

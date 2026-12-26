@@ -3413,7 +3413,7 @@ private fun MessageRow(
                         text = annotated,
                         color = LocalRustCordPalette.current.textPrimary,
                         fontSize = (14.5f * fontScale).sp,
-                        lineHeight = (20f * fontScale).sp,
+                        lineHeight = ((if (isEmojiOnly(message.content)) 52f else 20f) * fontScale).sp,
                         inlineContent = customEmojiInlineContent(message.content, fontScale)
                     )
                 }
@@ -3636,6 +3636,27 @@ private fun MessageRow(
                     }
                 }
 
+                var reactorsOf by remember(message.id) { mutableStateOf<DiscordReaction?>(null) }
+                reactorsOf?.let { r ->
+                    var names by remember(r.apiKey) { mutableStateOf<Result<List<String>>?>(null) }
+                    LaunchedEffect(r.apiKey, r.count) {
+                        names = app.rustcord.android.RustCordBridge.getReactionUsers(message.channelId, message.id, r.apiKey)
+                    }
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = { reactorsOf = null },
+                        title = { Text("Reacted with ${if (r.emojiId.isNullOrBlank()) r.emojiName else ":${r.emojiName}:"}") },
+                        text = {
+                            val result = names
+                            when {
+                                result == null -> Text("Loading…")
+                                result.isFailure -> Text(result.exceptionOrNull()?.message ?: "Couldn't load reactions")
+                                else -> LazyColumn { items(result.getOrThrow()) { Text(it, modifier = Modifier.padding(vertical = 4.dp)) } }
+                            }
+                        },
+                        confirmButton = { androidx.compose.material3.TextButton(onClick = { reactorsOf = null }) { Text("Close") } }
+                    )
+                }
+
                 if (message.reactions.isNotEmpty()) {
                     Spacer(Modifier.height(6.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -3643,7 +3664,10 @@ private fun MessageRow(
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
                                 color = if (r.me) RustCordColors.Blurple.copy(alpha = 0.28f) else LocalRustCordPalette.current.sidebarBg,
-                                modifier = Modifier.clickable { onToggleReaction(r) }
+                                modifier = Modifier.combinedClickable(
+                                    onClick = { onToggleReaction(r) },
+                                    onLongClick = { reactorsOf = r }
+                                )
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (!r.emojiId.isNullOrBlank()) {

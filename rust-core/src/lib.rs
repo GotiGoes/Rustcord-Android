@@ -1534,3 +1534,43 @@ pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeUpdateStag
     };
     to_jstring(&env, &res)
 }
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeAckMessage(
+    mut env: JNIEnv,
+    _class: JClass,
+    channel_id: JString,
+    message_id: JString,
+) -> jstring {
+    let channel_id = get_string(&mut env, channel_id);
+    let message_id = get_string(&mut env, message_id);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.ack_message(&channel_id, &message_id))
+            .map(|_| ok_json(Value::Null))
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeGetReactionUsers(
+    mut env: JNIEnv,
+    _class: JClass,
+    channel_id: JString,
+    message_id: JString,
+    emoji: JString,
+) -> jstring {
+    let channel_id = get_string(&mut env, channel_id);
+    let message_id = get_string(&mut env, message_id);
+    let emoji = get_string(&mut env, emoji);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.reaction_users(&channel_id, &message_id, &emoji))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}

@@ -629,7 +629,8 @@ async fn run_session(
                             | "CHANNEL_DELETE"
                             | "CALL_CREATE"
                             | "CALL_UPDATE"
-                            | "CALL_DELETE" => {
+                            | "CALL_DELETE"
+                            | "VOICE_CHANNEL_EFFECT_SEND" => {
                                 push_event(event_queue, event_name, data);
                             }
                             "GUILD_CREATE" | "GUILD_UPDATE" | "GUILD_DELETE" => {

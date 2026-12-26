@@ -152,8 +152,8 @@ data class DiscordSticker(
 ) {
     val imageUrl: String?
         get() = when (formatType) {
-            1, 2 -> "https://media.discordapp.net/stickers/$id.png?size=160"
-            4 -> "https://media.discordapp.net/stickers/$id.gif?size=160"
+            1, 2 -> "https://media.discordapp.net/stickers/$id.png?size=320"
+            4 -> "https://media.discordapp.net/stickers/$id.gif?size=320"
             else -> null
         }
 }

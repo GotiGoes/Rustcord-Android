@@ -793,6 +793,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                     val merged = byId.values.sortedBy { it.id.toLongOrNull() ?: 0L }.takeLast(150)
                     merged.forEach { rememberUser(it.author) }
                     messageCache[channel.id] = merged
+                    if (isAppInForeground && _state.value.selectedChannel?.id == channel.id) markRead(channel.id, merged.lastOrNull()?.id)
                     storage.saveChannelMessagesCache(_state.value.currentUser?.id, channel.id, merged)
                     _state.update { s ->
                         if (s.selectedChannel?.id == channel.id) {
@@ -812,6 +813,12 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
         }
+    }
+
+    /** Tells Discord the channel is read, so other devices clear it too. */
+    private fun markRead(channelId: String, messageId: String?) {
+        if (messageId == null) return
+        viewModelScope.launch { RustCordBridge.ackMessage(channelId, messageId) }
     }
 
     fun refreshChannel() {
@@ -1026,6 +1033,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun leaveVoiceChannel() {
+        SoundboardPlayer.stopAll()
         val streamKey = _state.value.voiceActiveStreamKey
         if (!streamKey.isNullOrBlank()) {
             RustCordBridge.stopScreenShare(streamKey)
@@ -3205,6 +3213,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                         cur.copy(memberRoleIds = cur.memberRoleIds + (msgGuildId to (existingMap + (msg.author.id to msg.memberRoleIds))))
                     }
                 }
+                if (isAppInForeground && _state.value.selectedChannel?.id == msg.channelId) markRead(msg.channelId, msg.id)
                 // Also update cached messages for background channels
                 messageCache[msg.channelId]?.let { existing ->
                     if (existing.none { it.id == msg.id }) {
@@ -3582,6 +3591,18 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                 val myId = _state.value.currentUser?.id
                 if (sk.isNotBlank() && myId != null && sk.endsWith(":$myId")) {
                     _state.update { it.copy(voiceActiveStreamKey = sk) }
+                }
+            }
+            "VOICE_CHANNEL_EFFECT_SEND" -> {
+                val cur = _state.value
+                val soundId = payload.optString("sound_id")
+                // Emoji-only reactions arrive on the same event without a sound_id.
+                if (soundId.isNotBlank() &&
+                    payload.optString("channel_id") == cur.activeVoiceChannel?.id &&
+                    !cur.voiceSelfDeaf
+                ) {
+                    val volume = payload.optDouble("sound_volume", 1.0).toFloat().coerceIn(0f, 1f)
+                    SoundboardPlayer.play(soundId, volume)
                 }
             }
             "VOICE_SPEAKING" -> {
