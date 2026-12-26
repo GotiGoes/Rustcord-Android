@@ -909,6 +909,151 @@ impl DiscordHttp {
         };
         self.request_json(Method::GET, &path, None).await
     }
+
+    pub async fn create_poll(
+        &self,
+        channel_id: &str,
+        question: &str,
+        answers_json: &str,
+        duration_hours: i32,
+        allow_multiselect: bool,
+    ) -> Result<Value> {
+        let raw_answers: Vec<Value> = serde_json::from_str(answers_json)
+            .map_err(|e| anyhow!("Invalid poll answers JSON: {}", e))?;
+        let mut answers = Vec::new();
+        for (idx, item) in raw_answers.into_iter().enumerate() {
+            let text = item
+                .get("text")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if text.is_empty() {
+                continue;
+            }
+            let emoji_name = item
+                .get("emoji")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let poll_media = if emoji_name.is_empty() {
+                json!({ "text": text })
+            } else {
+                json!({ "text": text, "emoji": { "name": emoji_name } })
+            };
+            answers.push(json!({
+                "answer_id": (idx + 1) as i32,
+                "poll_media": poll_media
+            }));
+        }
+        if answers.len() < 2 {
+            return Err(anyhow!("A poll needs at least 2 answers"));
+        }
+        let path = format!("/channels/{}/messages", channel_id);
+        let body = json!({
+            "content": "",
+            "poll": {
+                "question": { "text": question.trim() },
+                "answers": answers,
+                "duration": duration_hours.clamp(1, 168),
+                "allow_multiselect": allow_multiselect,
+                "layout_type": 1
+            }
+        });
+        self.request_json(Method::POST, &path, Some(body)).await
+    }
+
+    pub async fn create_group_dm(&self, recipient_ids_json: &str) -> Result<Value> {
+        let recipients: Vec<String> = serde_json::from_str(recipient_ids_json)
+            .map_err(|e| anyhow!("Invalid recipients JSON: {}", e))?;
+        if recipients.is_empty() {
+            return Err(anyhow!("Select at least 1 recipient"));
+        }
+        let body = json!({ "recipients": recipients });
+        self.request_json(Method::POST, "/users/@me/channels", Some(body))
+            .await
+    }
+
+    pub async fn update_channel(
+        &self,
+        channel_id: &str,
+        name: &str,
+        topic: &str,
+        rate_limit_per_user: i32,
+    ) -> Result<Value> {
+        let path = format!("/channels/{}", channel_id);
+        let mut obj = serde_json::Map::new();
+        if !name.trim().is_empty() {
+            obj.insert("name".to_string(), Value::String(name.trim().to_string()));
+        }
+        if topic != "__KEEP__" {
+            obj.insert("topic".to_string(), Value::String(topic.trim().to_string()));
+        }
+        if rate_limit_per_user >= 0 {
+            obj.insert(
+                "rate_limit_per_user".to_string(),
+                json!(rate_limit_per_user.clamp(0, 21600)),
+            );
+        }
+        self.request_json(Method::PATCH, &path, Some(Value::Object(obj)))
+            .await
+    }
+
+    pub async fn delete_channel(&self, channel_id: &str) -> Result<Value> {
+        let path = format!("/channels/{}", channel_id);
+        self.request_json(Method::DELETE, &path, None).await
+    }
+
+    pub async fn get_guild_bans(&self, guild_id: &str) -> Result<Value> {
+        let path = format!("/guilds/{}/bans?limit=100", guild_id);
+        self.request_json(Method::GET, &path, None).await
+    }
+
+    pub async fn unban_member(&self, guild_id: &str, user_id: &str) -> Result<Value> {
+        let path = format!("/guilds/{}/bans/{}", guild_id, user_id);
+        self.request_json(Method::DELETE, &path, None).await
+    }
+
+    pub async fn get_guild_emojis(&self, guild_id: &str) -> Result<Value> {
+        let path = format!("/guilds/{}/emojis", guild_id);
+        self.request_json(Method::GET, &path, None).await
+    }
+
+    pub async fn get_guild_stickers(&self, guild_id: &str) -> Result<Value> {
+        let path = format!("/guilds/{}/stickers", guild_id);
+        self.request_json(Method::GET, &path, None).await
+    }
+
+    pub async fn send_sticker(
+        &self,
+        channel_id: &str,
+        sticker_id: &str,
+        reply_to: &str,
+    ) -> Result<Value> {
+        let path = format!("/channels/{}/messages", channel_id);
+        let mut body = json!({
+            "sticker_ids": [sticker_id.trim()]
+        });
+        if !reply_to.trim().is_empty() {
+            if let Some(map) = body.as_object_mut() {
+                map.insert(
+                    "message_reference".to_string(),
+                    json!({ "message_id": reply_to.trim(), "fail_if_not_exists": false }),
+                );
+            }
+        }
+        self.request_json(Method::POST, &path, Some(body)).await
+    }
+
+    pub async fn get_guild_audit_logs(&self, guild_id: &str, limit: i32) -> Result<Value> {
+        let path = format!(
+            "/guilds/{}/audit-logs?limit={}",
+            guild_id,
+            limit.clamp(1, 50)
+        );
+        self.request_json(Method::GET, &path, None).await
+    }
 }
 
 fn url_encode(input: &str) -> String {

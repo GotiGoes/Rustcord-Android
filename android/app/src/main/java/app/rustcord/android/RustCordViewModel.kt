@@ -154,6 +154,21 @@ data class RustCordUiState(
     val guildRoles: Map<String, List<DiscordRole>> = emptyMap(),
     val memberRoleIds: Map<String, Map<String, List<String>>> = emptyMap(),
     val guildSlashCommands: Map<String, List<SlashCommandItem>> = emptyMap(),
+    // Phase 11: Polls, Group DMs, Channel Edit, Bans, Audit Log, Custom Emojis/Stickers, Scheduler & Snippets
+    val showCreatePollSheet: Boolean = false,
+    val showCreateGroupDmSheet: Boolean = false,
+    val showEditChannelSheet: Boolean = false,
+    val showStickerPickerSheet: Boolean = false,
+    val showScheduleMessageSheet: Boolean = false,
+    val showQuickSnippetsSheet: Boolean = false,
+    val guildEmojis: Map<String, List<DiscordCustomEmoji>> = emptyMap(),
+    val guildStickers: Map<String, List<DiscordSticker>> = emptyMap(),
+    val guildBans: Map<String, List<DiscordGuildBan>> = emptyMap(),
+    val isLoadingBans: Boolean = false,
+    val guildAuditLogs: Map<String, List<DiscordAuditLogEntry>> = emptyMap(),
+    val isLoadingAuditLogs: Boolean = false,
+    val scheduledMessages: List<ScheduledMessage> = emptyList(),
+    val quickSnippets: List<QuickSnippet> = emptyList(),
     val errorMessage: String? = null
 ) {
     val activeChannels: List<DiscordChannel>
@@ -212,7 +227,8 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
             mutedGuildIds = storage.getMutedGuildIds(),
             favoriteGifs = storage.getFavoriteGifs(),
             friendNicknames = storage.getFriendNicknames(),
-            serverFolders = storage.getServerFolders()
+            serverFolders = storage.getServerFolders(),
+            quickSnippets = storage.getQuickSnippets()
         )
     )
     val state: StateFlow<RustCordUiState> = _state.asStateFlow()
@@ -229,6 +245,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
     private var pollJob: Job? = null
     private var channelLoadJob: Job? = null
     private var olderMessagesJob: Job? = null
+    private val scheduledJobs = mutableMapOf<String, Job>()
     private var lastTypingSentMs: Long = 0L
     private var hasConnectedOnce: Boolean = false
 
@@ -258,7 +275,13 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         favoriteChannels = storage.loadFavoriteChannels(),
         savedAccounts = storage.loadSavedAccounts(),
         rememberLastChannel = storage.isRememberLastChannel(),
-        streamerMode = storage.isStreamerMode()
+        streamerMode = storage.isStreamerMode(),
+        pinnedDmIds = storage.getPinnedDmIds(),
+        mutedGuildIds = storage.getMutedGuildIds(),
+        favoriteGifs = storage.getFavoriteGifs(),
+        friendNicknames = storage.getFriendNicknames(),
+        serverFolders = storage.getServerFolders(),
+        quickSnippets = storage.getQuickSnippets()
     )
 
     init {
@@ -460,6 +483,24 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                 RustCordBridge.getGuildCommands(guildId).onSuccess { cmds ->
                     _state.update { s ->
                         s.copy(guildSlashCommands = s.guildSlashCommands + (guildId to cmds))
+                    }
+                }
+            }
+        }
+        if (!_state.value.guildEmojis.containsKey(guildId)) {
+            viewModelScope.launch {
+                RustCordBridge.getGuildEmojis(guildId).onSuccess { emojis ->
+                    _state.update { s ->
+                        s.copy(guildEmojis = s.guildEmojis + (guildId to emojis))
+                    }
+                }
+            }
+        }
+        if (!_state.value.guildStickers.containsKey(guildId)) {
+            viewModelScope.launch {
+                RustCordBridge.getGuildStickers(guildId).onSuccess { stickers ->
+                    _state.update { s ->
+                        s.copy(guildStickers = s.guildStickers + (guildId to stickers))
                     }
                 }
             }
@@ -2040,6 +2081,284 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         showToast("Folder removed.")
     }
 
+    // ==================== Phase 11: Polls, Group DMs, Channel Edit, Bans, Audit Log, Stickers, Scheduler & Snippets ====================
+
+    fun openCreatePollSheet() { _state.update { it.copy(showCreatePollSheet = true) } }
+    fun closeCreatePollSheet() { _state.update { it.copy(showCreatePollSheet = false) } }
+
+    fun createPoll(
+        question: String,
+        answers: List<Pair<String, String>>,
+        durationHours: Int,
+        allowMultiselect: Boolean
+    ) {
+        val ch = _state.value.selectedChannel ?: return
+        val q = question.trim()
+        val validAnswers = answers.filter { it.first.isNotBlank() }
+        if (q.isBlank() || validAnswers.size < 2) {
+            reportError("Enter a question and at least 2 answer choices.")
+            return
+        }
+        viewModelScope.launch {
+            RustCordBridge.createPoll(ch.id, q, validAnswers, durationHours, allowMultiselect)
+                .onSuccess { msg ->
+                    _state.update { s ->
+                        val updated = if (s.messages.any { it.id == msg.id }) s.messages else (s.messages + msg)
+                        messageCache[ch.id] = updated
+                        s.copy(messages = updated, showCreatePollSheet = false)
+                    }
+                    showToast("Poll created!")
+                }
+                .onFailure { err -> reportError("Failed to create poll: ${err.message}") }
+        }
+    }
+
+    fun openCreateGroupDmSheet() { _state.update { it.copy(showCreateGroupDmSheet = true) } }
+    fun closeCreateGroupDmSheet() { _state.update { it.copy(showCreateGroupDmSheet = false) } }
+
+    fun createGroupDm(recipientIds: List<String>, customName: String = "") {
+        if (recipientIds.isEmpty()) {
+            reportError("Select at least one friend for the Group DM.")
+            return
+        }
+        viewModelScope.launch {
+            RustCordBridge.createGroupDm(recipientIds)
+                .onSuccess { ch ->
+                    var finalCh = ch
+                    if (customName.isNotBlank() && recipientIds.size > 1) {
+                        RustCordBridge.updateChannel(ch.id, customName.trim(), "__KEEP__", -1)
+                            .onSuccess { renamed -> finalCh = renamed }
+                    }
+                    _state.update { s ->
+                        val exists = s.dmChannels.any { it.id == finalCh.id }
+                        val updatedDms = if (exists) {
+                            s.dmChannels.map { if (it.id == finalCh.id) finalCh else it }
+                        } else {
+                            listOf(finalCh) + s.dmChannels
+                        }
+                        s.copy(
+                            dmChannels = updatedDms,
+                            selectedGuildId = null,
+                            showCreateGroupDmSheet = false
+                        )
+                    }
+                    selectChannel(finalCh)
+                    showToast("Group DM ready!")
+                }
+                .onFailure { err -> reportError("Could not create Group DM: ${err.message}") }
+        }
+    }
+
+    fun openEditChannelSheet() { _state.update { it.copy(showEditChannelSheet = true) } }
+    fun closeEditChannelSheet() { _state.update { it.copy(showEditChannelSheet = false) } }
+
+    fun updateCurrentChannel(name: String, topic: String, rateLimitPerUser: Int) {
+        val ch = _state.value.selectedChannel ?: return
+        viewModelScope.launch {
+            RustCordBridge.updateChannel(ch.id, name, topic, rateLimitPerUser)
+                .onSuccess { updated ->
+                    _state.update { s ->
+                        val gid = updated.guildId ?: s.selectedGuildId
+                        val nextGuildCh = if (gid != null) {
+                            val list = s.guildChannels[gid].orEmpty().map { if (it.id == updated.id) updated else it }
+                            s.guildChannels + (gid to list)
+                        } else s.guildChannels
+                        val nextDms = s.dmChannels.map { if (it.id == updated.id) updated else it }
+                        s.copy(
+                            selectedChannel = updated,
+                            guildChannels = nextGuildCh,
+                            dmChannels = nextDms,
+                            showEditChannelSheet = false
+                        )
+                    }
+                    showToast("Channel updated")
+                }
+                .onFailure { err -> reportError("Failed to update channel: ${err.message}") }
+        }
+    }
+
+    fun deleteCurrentChannel() {
+        val ch = _state.value.selectedChannel ?: return
+        val gid = ch.guildId ?: _state.value.selectedGuildId
+        viewModelScope.launch {
+            RustCordBridge.deleteChannel(ch.id)
+                .onSuccess {
+                    _state.update { s ->
+                        val nextGuildCh = if (gid != null) {
+                            val list = s.guildChannels[gid].orEmpty().filterNot { it.id == ch.id }
+                            s.guildChannels + (gid to list)
+                        } else s.guildChannels
+                        val nextDms = s.dmChannels.filterNot { it.id == ch.id }
+                        s.copy(
+                            selectedChannel = null,
+                            messages = emptyList(),
+                            guildChannels = nextGuildCh,
+                            dmChannels = nextDms,
+                            showEditChannelSheet = false
+                        )
+                    }
+                    showToast("Channel deleted")
+                }
+                .onFailure { err -> reportError("Failed to delete channel: ${err.message}") }
+        }
+    }
+
+    fun loadGuildBans(guildId: String) {
+        _state.update { it.copy(isLoadingBans = true) }
+        viewModelScope.launch {
+            RustCordBridge.getGuildBans(guildId)
+                .onSuccess { bans ->
+                    _state.update { s ->
+                        s.copy(guildBans = s.guildBans + (guildId to bans), isLoadingBans = false)
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(isLoadingBans = false) }
+                    reportError("Could not load bans: ${err.message}")
+                }
+        }
+    }
+
+    fun unbanMember(guildId: String, userId: String) {
+        viewModelScope.launch {
+            RustCordBridge.unbanMember(guildId, userId)
+                .onSuccess {
+                    _state.update { s ->
+                        val remaining = s.guildBans[guildId].orEmpty().filterNot { it.user.id == userId }
+                        s.copy(guildBans = s.guildBans + (guildId to remaining))
+                    }
+                    showToast("User unbanned")
+                }
+                .onFailure { err -> reportError("Unban failed: ${err.message}") }
+        }
+    }
+
+    fun loadGuildAuditLogs(guildId: String) {
+        _state.update { it.copy(isLoadingAuditLogs = true) }
+        viewModelScope.launch {
+            RustCordBridge.getGuildAuditLogs(guildId, 25)
+                .onSuccess { entries ->
+                    _state.update { s ->
+                        s.copy(guildAuditLogs = s.guildAuditLogs + (guildId to entries), isLoadingAuditLogs = false)
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(isLoadingAuditLogs = false) }
+                    reportError("Could not load audit log: ${err.message}")
+                }
+        }
+    }
+
+    fun openStickerPickerSheet() {
+        val gid = _state.value.selectedGuildId
+        if (gid != null && !_state.value.guildStickers.containsKey(gid)) {
+            viewModelScope.launch {
+                RustCordBridge.getGuildStickers(gid).onSuccess { stickers ->
+                    _state.update { s -> s.copy(guildStickers = s.guildStickers + (gid to stickers)) }
+                }
+            }
+        }
+        _state.update { it.copy(showStickerPickerSheet = true) }
+    }
+
+    fun closeStickerPickerSheet() { _state.update { it.copy(showStickerPickerSheet = false) } }
+
+    fun sendSticker(sticker: DiscordSticker) {
+        val ch = _state.value.selectedChannel ?: return
+        val replyId = _state.value.replyingTo?.id
+        viewModelScope.launch {
+            RustCordBridge.sendSticker(ch.id, sticker.id, replyId)
+                .onSuccess { msg ->
+                    _state.update { s ->
+                        val updated = if (s.messages.any { it.id == msg.id }) s.messages else (s.messages + msg)
+                        messageCache[ch.id] = updated
+                        s.copy(messages = updated, replyingTo = null, showStickerPickerSheet = false)
+                    }
+                }
+                .onFailure { err -> reportError("Failed to send sticker: ${err.message}") }
+        }
+    }
+
+    fun openScheduleMessageSheet() { _state.update { it.copy(showScheduleMessageSheet = true) } }
+    fun closeScheduleMessageSheet() { _state.update { it.copy(showScheduleMessageSheet = false) } }
+
+    fun scheduleMessage(content: String, delayMinutes: Int) {
+        val ch = _state.value.selectedChannel ?: return
+        val trimmed = content.trim()
+        if (trimmed.isBlank()) {
+            reportError("Enter a message to schedule.")
+            return
+        }
+        val mins = delayMinutes.coerceIn(1, 1440)
+        val id = "sched_${System.currentTimeMillis()}"
+        val sendAt = System.currentTimeMillis() + mins * 60_000L
+        val item = ScheduledMessage(
+            id = id,
+            channelId = ch.id,
+            channelName = ch.displayName,
+            content = trimmed,
+            sendAtEpochMs = sendAt
+        )
+        _state.update { s ->
+            s.copy(scheduledMessages = s.scheduledMessages + item, showScheduleMessageSheet = false)
+        }
+        scheduledJobs[id] = viewModelScope.launch {
+            delay(mins * 60_000L)
+            dispatchScheduledMessage(item)
+        }
+        showToast("Scheduled for ${mins}m from now")
+    }
+
+    fun cancelScheduledMessage(id: String) {
+        scheduledJobs.remove(id)?.cancel()
+        _state.update { s -> s.copy(scheduledMessages = s.scheduledMessages.filterNot { it.id == id }) }
+        showToast("Scheduled message canceled")
+    }
+
+    fun sendScheduledMessageNow(id: String) {
+        val item = _state.value.scheduledMessages.firstOrNull { it.id == id } ?: return
+        scheduledJobs.remove(id)?.cancel()
+        viewModelScope.launch {
+            dispatchScheduledMessage(item)
+        }
+    }
+
+    private suspend fun dispatchScheduledMessage(item: ScheduledMessage) {
+        scheduledJobs.remove(item.id)
+        _state.update { s -> s.copy(scheduledMessages = s.scheduledMessages.filterNot { it.id == item.id }) }
+        RustCordBridge.sendMessage(item.channelId, item.content, null, true)
+            .onSuccess { msg ->
+                _state.update { s ->
+                    if (s.selectedChannel?.id == item.channelId) {
+                        val updated = if (s.messages.any { it.id == msg.id }) s.messages else (s.messages + msg)
+                        messageCache[item.channelId] = updated
+                        s.copy(messages = updated)
+                    } else s
+                }
+                showToast("Sent scheduled message to #${item.channelName}")
+            }
+            .onFailure { err -> reportError("Scheduled send failed: ${err.message}") }
+    }
+
+    fun openQuickSnippetsSheet() { _state.update { it.copy(showQuickSnippetsSheet = true) } }
+    fun closeQuickSnippetsSheet() { _state.update { it.copy(showQuickSnippetsSheet = false) } }
+
+    fun addQuickSnippet(trigger: String, text: String) {
+        val tr = trigger.trim().removePrefix("/")
+        val tx = text.trim()
+        if (tr.isBlank() || tx.isBlank()) return
+        val next = _state.value.quickSnippets + QuickSnippet("snip_${System.currentTimeMillis()}", tr, tx)
+        storage.saveQuickSnippets(next)
+        _state.update { it.copy(quickSnippets = next) }
+        showToast("Snippet /$tr saved")
+    }
+
+    fun deleteQuickSnippet(id: String) {
+        val next = _state.value.quickSnippets.filterNot { it.id == id }
+        storage.saveQuickSnippets(next)
+        _state.update { it.copy(quickSnippets = next) }
+    }
+
     fun exportSettingsJson(): String {
         return storage.exportSettingsJson(_state.value.currentUser?.id)
     }
@@ -2542,6 +2861,8 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         voiceAudioEngine.stop()
         VoiceForegroundService.stop(getApplication())
         VoiceForegroundService.unregisterCallbacks(this)
+        scheduledJobs.values.forEach { it.cancel() }
+        scheduledJobs.clear()
         pollJob?.cancel()
         channelLoadJob?.cancel()
         olderMessagesJob?.cancel()

@@ -71,6 +71,7 @@ fun MainScreen(
     var showEmojiBar by remember { mutableStateOf(false) }
     var showFormatBar by remember { mutableStateOf(false) }
     var showComposerEmojiPicker by remember { mutableStateOf(false) }
+    var showComposerPlusMenu by remember { mutableStateOf(false) }
     var reactionEmojiPickerTarget by remember { mutableStateOf<DiscordMessage?>(null) }
     var threadTargetMessage by remember { mutableStateOf<DiscordMessage?>(null) }
     var selectedMessageForMenu by remember { mutableStateOf<DiscordMessage?>(null) }
@@ -348,7 +349,11 @@ fun MainScreen(
                         viewModel.openJoinServerDialog()
                     },
                     onToggleFolderExpanded = { viewModel.toggleFolderExpanded(it) },
-                    onTogglePinDm = { viewModel.togglePinDm(it) }
+                    onTogglePinDm = { viewModel.togglePinDm(it) },
+                    onOpenCreateGroupDm = {
+                        scope.launch { drawerState.close() }
+                        viewModel.openCreateGroupDmSheet()
+                    }
                 )
             }
         }
@@ -484,6 +489,28 @@ fun MainScreen(
                                         onClick = {
                                             showTopBarMenu = false
                                             viewModel.openPinnedMessages()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        leadingIcon = { Icon(Icons.Rounded.Tune, contentDescription = null) },
+                                        text = { Text("Edit Channel", color = LocalRustCordPalette.current.textPrimary) },
+                                        onClick = {
+                                            showTopBarMenu = false
+                                            viewModel.openEditChannelSheet()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        leadingIcon = { Icon(Icons.Rounded.ScheduleSend, contentDescription = null) },
+                                        text = {
+                                            val qCount = state.scheduledMessages.size
+                                            Text(
+                                                if (qCount > 0) "Scheduled Messages ($qCount)" else "Schedule Message",
+                                                color = LocalRustCordPalette.current.textPrimary
+                                            )
+                                        },
+                                        onClick = {
+                                            showTopBarMenu = false
+                                            viewModel.openScheduleMessageSheet()
                                         }
                                     )
                                     DropdownMenuItem(
@@ -1178,20 +1205,76 @@ fun MainScreen(
                                 .navigationBarsPadding()
                                 .padding(horizontal = 8.dp, vertical = 8.dp)
                         ) {
-                            FilledIconButton(
-                                onClick = { filePicker.launch(arrayOf("*/*")) },
-                                enabled = state.editingMessage == null && !state.isSending,
-                                colors = IconButtonDefaults.filledIconButtonColors(
-                                    containerColor = LocalRustCordPalette.current.inputBg,
-                                    contentColor = LocalRustCordPalette.current.textSecondary
-                                ),
-                                modifier = Modifier.size(38.dp)
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Add,
-                                    contentDescription = "Attach file",
-                                    modifier = Modifier.size(20.dp)
-                                )
+                            Box {
+                                FilledIconButton(
+                                    onClick = { showComposerPlusMenu = true },
+                                    enabled = state.editingMessage == null && !state.isSending,
+                                    colors = IconButtonDefaults.filledIconButtonColors(
+                                        containerColor = LocalRustCordPalette.current.inputBg,
+                                        contentColor = LocalRustCordPalette.current.textSecondary
+                                    ),
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Add,
+                                        contentDescription = "More actions",
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = showComposerPlusMenu,
+                                    onDismissRequest = { showComposerPlusMenu = false },
+                                    containerColor = LocalRustCordPalette.current.elevatedBg
+                                ) {
+                                    DropdownMenuItem(
+                                        leadingIcon = { Icon(Icons.Rounded.AttachFile, contentDescription = null) },
+                                        text = { Text("Attach File / Media", color = LocalRustCordPalette.current.textPrimary) },
+                                        onClick = {
+                                            showComposerPlusMenu = false
+                                            filePicker.launch(arrayOf("*/*"))
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        leadingIcon = { Icon(Icons.Rounded.Poll, contentDescription = null) },
+                                        text = { Text("Create Poll", color = LocalRustCordPalette.current.textPrimary) },
+                                        onClick = {
+                                            showComposerPlusMenu = false
+                                            viewModel.openCreatePollSheet()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null) },
+                                        text = { Text("Stickers", color = LocalRustCordPalette.current.textPrimary) },
+                                        onClick = {
+                                            showComposerPlusMenu = false
+                                            viewModel.openStickerPickerSheet()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        leadingIcon = { Icon(Icons.Rounded.ScheduleSend, contentDescription = null) },
+                                        text = { Text("Schedule Message", color = LocalRustCordPalette.current.textPrimary) },
+                                        onClick = {
+                                            showComposerPlusMenu = false
+                                            viewModel.openScheduleMessageSheet()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        leadingIcon = { Icon(Icons.Rounded.Bolt, contentDescription = null) },
+                                        text = { Text("Quick Snippets", color = LocalRustCordPalette.current.textPrimary) },
+                                        onClick = {
+                                            showComposerPlusMenu = false
+                                            viewModel.openQuickSnippetsSheet()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        leadingIcon = { Icon(Icons.Rounded.Gif, contentDescription = null) },
+                                        text = { Text("Send GIF", color = LocalRustCordPalette.current.textPrimary) },
+                                        onClick = {
+                                            showComposerPlusMenu = false
+                                            viewModel.openGifPicker()
+                                        }
+                                    )
+                                }
                             }
 
                             Spacer(Modifier.width(6.dp))
@@ -1978,6 +2061,7 @@ fun MainScreen(
         EmojiPickerSheet(
             title = "Insert Emoji",
             recentEmojis = state.recentEmojis,
+            customEmojis = state.selectedGuildId?.let { state.guildEmojis[it] }.orEmpty(),
             onSelectEmoji = { em ->
                 composerText += em
                 if (state.editingMessage == null) channelDrafts[state.selectedChannel.id] = composerText
@@ -1997,6 +2081,74 @@ fun MainScreen(
                 viewModel.toggleReaction(targetMsg, em, alreadyMine)
             },
             onDismiss = { reactionEmojiPickerTarget = null }
+        )
+    }
+
+    // Phase 11 Sheets: Poll Creator, Group DM, Edit Channel, Stickers, Scheduler, Snippets
+    if (state.showCreatePollSheet && state.selectedChannel != null) {
+        CreatePollSheet(
+            channelName = state.selectedChannel.displayName,
+            onCreatePoll = { q, ans, hrs, multi -> viewModel.createPoll(q, ans, hrs, multi) },
+            onDismiss = { viewModel.closeCreatePollSheet() }
+        )
+    }
+
+    if (state.showCreateGroupDmSheet) {
+        CreateGroupDmSheet(
+            relationships = state.relationships,
+            onCreateGroupDm = { ids, name -> viewModel.createGroupDm(ids, name) },
+            onDismiss = { viewModel.closeCreateGroupDmSheet() }
+        )
+    }
+
+    if (state.showEditChannelSheet && state.selectedChannel != null) {
+        EditChannelSheet(
+            channel = state.selectedChannel,
+            onSave = { name, topic, slow -> viewModel.updateCurrentChannel(name, topic, slow) },
+            onDelete = { viewModel.deleteCurrentChannel() },
+            onDismiss = { viewModel.closeEditChannelSheet() }
+        )
+    }
+
+    if (state.showStickerPickerSheet) {
+        val currentStickers = state.selectedGuildId?.let { state.guildStickers[it] }.orEmpty()
+        val allStickers = state.guildStickers.values.flatten().distinctBy { it.id }
+        StickerPickerSheet(
+            currentGuildStickers = currentStickers,
+            allGuildStickers = allStickers,
+            onSelectSticker = { viewModel.sendSticker(it) },
+            onDismiss = { viewModel.closeStickerPickerSheet() }
+        )
+    }
+
+    if (state.showScheduleMessageSheet && state.selectedChannel != null) {
+        ScheduleMessageSheet(
+            channelName = state.selectedChannel.displayName,
+            initialText = composerText,
+            scheduledMessages = state.scheduledMessages,
+            onSchedule = { txt, mins ->
+                viewModel.scheduleMessage(txt, mins)
+                if (txt.trim() == composerText.trim()) {
+                    composerText = ""
+                    channelDrafts.remove(state.selectedChannel.id)
+                }
+            },
+            onSendNow = { viewModel.sendScheduledMessageNow(it) },
+            onCancel = { viewModel.cancelScheduledMessage(it) },
+            onDismiss = { viewModel.closeScheduleMessageSheet() }
+        )
+    }
+
+    if (state.showQuickSnippetsSheet) {
+        QuickSnippetsSheet(
+            snippets = state.quickSnippets,
+            onInsertSnippet = { text ->
+                composerText = if (composerText.isBlank()) text else "$composerText $text"
+                state.selectedChannel?.id?.let { channelDrafts[it] = composerText }
+            },
+            onAddSnippet = { trigger, text -> viewModel.addQuickSnippet(trigger, text) },
+            onDeleteSnippet = { viewModel.deleteQuickSnippet(it) },
+            onDismiss = { viewModel.closeQuickSnippetsSheet() }
         )
     }
 
@@ -2033,7 +2185,8 @@ private fun DiscordDrawerContent(
     onOpenServerInfo: () -> Unit = {},
     onOpenJoinServer: () -> Unit = {},
     onToggleFolderExpanded: (String) -> Unit = {},
-    onTogglePinDm: (String) -> Unit = {}
+    onTogglePinDm: (String) -> Unit = {},
+    onOpenCreateGroupDm: () -> Unit = {}
 ) {
     Column(modifier = Modifier.fillMaxSize().systemBarsPadding()) {
         Row(modifier = Modifier.weight(1f)) {
@@ -2246,6 +2399,35 @@ private fun DiscordDrawerContent(
                         modifier = Modifier.fillMaxSize()
                     ) {
                         if (state.selectedGuildId == null) {
+                            item(key = "new_group_dm_entry") {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = LocalRustCordPalette.current.blurple.copy(alpha = 0.16f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(bottom = 6.dp)
+                                        .clickable(onClick = onOpenCreateGroupDm)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.GroupAdd,
+                                            contentDescription = null,
+                                            tint = LocalRustCordPalette.current.blurple,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            "New Group DM",
+                                            color = LocalRustCordPalette.current.textPrimary,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
                             item(key = "friends_entry") {
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),

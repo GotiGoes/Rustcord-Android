@@ -78,6 +78,27 @@ object RustCordBridge {
     @JvmStatic private external fun nativeSetMemberNick(guildId: String, userId: String, nick: String): String
     @JvmStatic private external fun nativeUpdateMyProfile(globalName: String, bio: String, pronouns: String): String
     @JvmStatic private external fun nativeSearchGifs(query: String): String
+    @JvmStatic private external fun nativeCreatePoll(
+        channelId: String,
+        question: String,
+        answersJson: String,
+        durationHours: Int,
+        allowMultiselect: Boolean
+    ): String
+    @JvmStatic private external fun nativeCreateGroupDm(recipientIdsJson: String): String
+    @JvmStatic private external fun nativeUpdateChannel(
+        channelId: String,
+        name: String,
+        topic: String,
+        rateLimitPerUser: Int
+    ): String
+    @JvmStatic private external fun nativeDeleteChannel(channelId: String): String
+    @JvmStatic private external fun nativeGetGuildBans(guildId: String): String
+    @JvmStatic private external fun nativeUnbanMember(guildId: String, userId: String): String
+    @JvmStatic private external fun nativeGetGuildEmojis(guildId: String): String
+    @JvmStatic private external fun nativeGetGuildStickers(guildId: String): String
+    @JvmStatic private external fun nativeSendSticker(channelId: String, stickerId: String, replyTo: String): String
+    @JvmStatic private external fun nativeGetGuildAuditLogs(guildId: String, limit: Int): String
 
     private fun unwrapObject(raw: String): Result<JSONObject> = runCatching {
         val obj = JSONObject(raw)
@@ -383,4 +404,78 @@ object RustCordBridge {
             DiscordParsers.parseGifResults(data)
         }
     }
+
+    suspend fun createPoll(
+        channelId: String,
+        question: String,
+        answers: List<Pair<String, String>>,
+        durationHours: Int,
+        allowMultiselect: Boolean
+    ): Result<DiscordMessage> = withContext(Dispatchers.IO) {
+        val arr = org.json.JSONArray()
+        answers.forEach { (text, emoji) ->
+            if (text.isNotBlank()) {
+                arr.put(org.json.JSONObject().apply {
+                    put("text", text.trim())
+                    if (emoji.isNotBlank()) put("emoji", emoji.trim())
+                })
+            }
+        }
+        unwrapObject(
+            nativeCreatePoll(channelId, question, arr.toString(), durationHours, allowMultiselect)
+        ).map { DiscordParsers.parseMessage(it) }
+    }
+
+    suspend fun createGroupDm(recipientIds: List<String>): Result<DiscordChannel> = withContext(Dispatchers.IO) {
+        val arr = org.json.JSONArray(recipientIds)
+        unwrapObject(nativeCreateGroupDm(arr.toString())).map { DiscordParsers.parseChannel(it) }
+    }
+
+    suspend fun updateChannel(
+        channelId: String,
+        name: String,
+        topic: String,
+        rateLimitPerUser: Int
+    ): Result<DiscordChannel> = withContext(Dispatchers.IO) {
+        unwrapObject(nativeUpdateChannel(channelId, name, topic, rateLimitPerUser)).map {
+            DiscordParsers.parseChannel(it)
+        }
+    }
+
+    suspend fun deleteChannel(channelId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        unwrapUnit(nativeDeleteChannel(channelId))
+    }
+
+    suspend fun getGuildBans(guildId: String): Result<List<DiscordGuildBan>> = withContext(Dispatchers.IO) {
+        unwrapArray(nativeGetGuildBans(guildId)).map { DiscordParsers.parseGuildBans(it) }
+    }
+
+    suspend fun unbanMember(guildId: String, userId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        unwrapUnit(nativeUnbanMember(guildId, userId))
+    }
+
+    suspend fun getGuildEmojis(guildId: String): Result<List<DiscordCustomEmoji>> = withContext(Dispatchers.IO) {
+        unwrapArray(nativeGetGuildEmojis(guildId)).map { DiscordParsers.parseGuildEmojis(it) }
+    }
+
+    suspend fun getGuildStickers(guildId: String): Result<List<DiscordSticker>> = withContext(Dispatchers.IO) {
+        unwrapArray(nativeGetGuildStickers(guildId)).map { DiscordParsers.parseGuildStickers(it) }
+    }
+
+    suspend fun sendSticker(
+        channelId: String,
+        stickerId: String,
+        replyToId: String? = null
+    ): Result<DiscordMessage> = withContext(Dispatchers.IO) {
+        unwrapObject(nativeSendSticker(channelId, stickerId, replyToId.orEmpty())).map {
+            DiscordParsers.parseMessage(it)
+        }
+    }
+
+    suspend fun getGuildAuditLogs(guildId: String, limit: Int = 25): Result<List<DiscordAuditLogEntry>> =
+        withContext(Dispatchers.IO) {
+            unwrapObject(nativeGetGuildAuditLogs(guildId, limit)).map {
+                DiscordParsers.parseAuditLogs(it)
+            }
+        }
 }

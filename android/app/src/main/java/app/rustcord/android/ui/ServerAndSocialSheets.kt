@@ -339,6 +339,10 @@ fun ServerInfoAndSettingsSheet(
     var newChannelName by remember { mutableStateOf("") }
     var newChannelType by remember { mutableStateOf(0) } // 0 = Text, 2 = Voice, 15 = Forum
     var showLeaveConfirm by remember { mutableStateOf(false) }
+    var showBansSection by remember { mutableStateOf(false) }
+    var showAuditSection by remember { mutableStateOf(false) }
+    val bans = state.guildBans[guild.id].orEmpty()
+    val auditEntries = state.guildAuditLogs[guild.id].orEmpty()
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -491,6 +495,122 @@ fun ServerInfoAndSettingsSheet(
                         Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Create Channel")
+                    }
+                }
+            }
+
+            // Moderation: Bans List (with Unban)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = palette.elevatedBg,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                showBansSection = !showBansSection
+                                if (showBansSection && !state.guildBans.containsKey(guild.id)) {
+                                    viewModel.loadGuildBans(guild.id)
+                                }
+                            }
+                    ) {
+                        Icon(Icons.Rounded.Gavel, contentDescription = null, tint = palette.dnd, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Bans List", color = palette.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                        if (state.guildBans.containsKey(guild.id)) {
+                            Text("${bans.size}", color = palette.textMuted, fontSize = 12.sp)
+                            Spacer(Modifier.width(4.dp))
+                        }
+                        Icon(
+                            if (showBansSection) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = null,
+                            tint = palette.textMuted
+                        )
+                    }
+                    if (showBansSection) {
+                        if (state.isLoadingBans) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = palette.blurple)
+                        } else if (bans.isEmpty()) {
+                            Text("No banned users (or missing Ban Members permission).", color = palette.textMuted, fontSize = 12.sp)
+                        } else {
+                            bans.take(25).forEach { ban ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
+                                ) {
+                                    UserAvatar(ban.user, size = 28)
+                                    Spacer(Modifier.width(8.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(ban.user.displayName, color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                        ban.reason?.takeIf { it.isNotBlank() }?.let { r ->
+                                            Text(r, color = palette.textMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                    TextButton(onClick = { viewModel.unbanMember(guild.id, ban.user.id) }) {
+                                        Text("Unban", color = palette.online, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Moderation: Audit Log
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = palette.elevatedBg,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                showAuditSection = !showAuditSection
+                                if (showAuditSection && !state.guildAuditLogs.containsKey(guild.id)) {
+                                    viewModel.loadGuildAuditLogs(guild.id)
+                                }
+                            }
+                    ) {
+                        Icon(Icons.Rounded.History, contentDescription = null, tint = palette.blurple, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Audit Log", color = palette.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                        Icon(
+                            if (showAuditSection) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = null,
+                            tint = palette.textMuted
+                        )
+                    }
+                    if (showAuditSection) {
+                        if (state.isLoadingAuditLogs) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = palette.blurple)
+                        } else if (auditEntries.isEmpty()) {
+                            Text("No audit entries (or missing View Audit Log permission).", color = palette.textMuted, fontSize = 12.sp)
+                        } else {
+                            auditEntries.take(20).forEach { entry ->
+                                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            entry.actionLabel,
+                                            color = palette.blurple,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        entry.actorName?.let { actor ->
+                                            Text(" • by $actor", color = palette.textSecondary, fontSize = 11.5.sp)
+                                        }
+                                    }
+                                    entry.reason?.takeIf { it.isNotBlank() }?.let { r ->
+                                        Text("Reason: $r", color = palette.textMuted, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

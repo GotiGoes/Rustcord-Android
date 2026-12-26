@@ -577,6 +577,65 @@ object DiscordParsers {
         return out
     }
 
+    fun parseGuildBans(arr: JSONArray): List<DiscordGuildBan> =
+        (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val uObj = o.optJSONObject("user") ?: return@mapNotNull null
+            DiscordGuildBan(
+                user = parseUser(uObj),
+                reason = o.optStr("reason")
+            )
+        }
+
+    fun parseGuildEmojis(arr: JSONArray): List<DiscordCustomEmoji> =
+        (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val id = o.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val name = o.optString("name").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            DiscordCustomEmoji(
+                id = id,
+                name = name,
+                animated = o.optBoolean("animated", false)
+            )
+        }
+
+    fun parseGuildStickers(arr: JSONArray): List<DiscordSticker> =
+        (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val id = o.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            DiscordSticker(
+                id = id,
+                name = o.optString("name", "Sticker"),
+                formatType = o.optInt("format_type", 1)
+            )
+        }
+
+    fun parseAuditLogs(o: JSONObject): List<DiscordAuditLogEntry> {
+        val usersMap = mutableMapOf<String, String>()
+        val uArr = o.optJSONArray("users")
+        if (uArr != null) {
+            for (i in 0 until uArr.length()) {
+                val uo = uArr.optJSONObject(i) ?: continue
+                val u = parseUser(uo)
+                usersMap[u.id] = u.displayName
+            }
+        }
+        val entries = o.optJSONArray("audit_log_entries") ?: return emptyList()
+        return (0 until entries.length()).mapNotNull { i ->
+            val e = entries.optJSONObject(i) ?: return@mapNotNull null
+            val id = e.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val uid = e.optStr("user_id")
+            DiscordAuditLogEntry(
+                id = id,
+                actionType = e.optInt("action_type", 0),
+                userId = uid,
+                actorName = uid?.let { usersMap[it] },
+                targetId = e.optStr("target_id"),
+                reason = e.optStr("reason")
+            )
+        }
+    }
+
     fun parseGuildCommands(o: JSONObject): List<SlashCommandItem> {
         val arr = o.optJSONArray("application_commands") ?: return emptyList()
         val apps = HashMap<String, String>()
@@ -716,4 +775,70 @@ data class ServerFolder(
     val name: String,
     val colorHex: Long,
     val guildIds: List<String>
+)
+
+data class DiscordGuildBan(
+    val user: DiscordUser,
+    val reason: String? = null
+)
+
+data class DiscordCustomEmoji(
+    val id: String,
+    val name: String,
+    val animated: Boolean = false
+) {
+    val cdnUrl: String
+        get() = "https://cdn.discordapp.com/emojis/$id.${if (animated) "gif" else "png"}?size=64"
+    val insertSyntax: String
+        get() = if (animated) "<a:$name:$id>" else "<:$name:$id>"
+}
+
+data class DiscordAuditLogEntry(
+    val id: String,
+    val actionType: Int,
+    val userId: String? = null,
+    val actorName: String? = null,
+    val targetId: String? = null,
+    val reason: String? = null
+) {
+    val actionLabel: String
+        get() = when (actionType) {
+            1 -> "Guild Updated"
+            10 -> "Channel Created"
+            11 -> "Channel Updated"
+            12 -> "Channel Deleted"
+            20 -> "Member Kicked"
+            22 -> "Member Banned"
+            23 -> "Member Unbanned"
+            24 -> "Member Updated"
+            25 -> "Member Roles Updated"
+            30 -> "Role Created"
+            31 -> "Role Updated"
+            32 -> "Role Deleted"
+            40 -> "Invite Created"
+            42 -> "Invite Deleted"
+            60 -> "Emoji Created"
+            72 -> "Message Deleted"
+            73 -> "Messages Bulk Deleted"
+            74 -> "Message Pinned"
+            75 -> "Message Unpinned"
+            110 -> "Thread Created"
+            111 -> "Thread Updated"
+            112 -> "Thread Deleted"
+            else -> "Action #$actionType"
+        }
+}
+
+data class ScheduledMessage(
+    val id: String,
+    val channelId: String,
+    val channelName: String,
+    val content: String,
+    val sendAtEpochMs: Long
+)
+
+data class QuickSnippet(
+    val id: String,
+    val trigger: String,
+    val text: String
 )

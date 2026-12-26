@@ -1128,3 +1128,192 @@ pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeSearchGifs
     };
     to_jstring(&env, &res)
 }
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeCreatePoll(
+    mut env: JNIEnv,
+    _class: JClass,
+    channel_id: JString,
+    question: JString,
+    answers_json: JString,
+    duration_hours: jint,
+    allow_multiselect: jboolean,
+) -> jstring {
+    let cid = get_string(&mut env, channel_id);
+    let q = get_string(&mut env, question);
+    let a = get_string(&mut env, answers_json);
+    let multi = allow_multiselect != 0;
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.create_poll(&cid, &q, &a, duration_hours, multi))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeCreateGroupDm(
+    mut env: JNIEnv,
+    _class: JClass,
+    recipient_ids_json: JString,
+) -> jstring {
+    let rec = get_string(&mut env, recipient_ids_json);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.create_group_dm(&rec))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeUpdateChannel(
+    mut env: JNIEnv,
+    _class: JClass,
+    channel_id: JString,
+    name: JString,
+    topic: JString,
+    rate_limit_per_user: jint,
+) -> jstring {
+    let cid = get_string(&mut env, channel_id);
+    let n = get_string(&mut env, name);
+    let t = get_string(&mut env, topic);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.update_channel(&cid, &n, &t, rate_limit_per_user))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeDeleteChannel(
+    mut env: JNIEnv,
+    _class: JClass,
+    channel_id: JString,
+) -> jstring {
+    let cid = get_string(&mut env, channel_id);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.delete_channel(&cid))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeGetGuildBans(
+    mut env: JNIEnv,
+    _class: JClass,
+    guild_id: JString,
+) -> jstring {
+    let gid = get_string(&mut env, guild_id);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.get_guild_bans(&gid))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeUnbanMember(
+    mut env: JNIEnv,
+    _class: JClass,
+    guild_id: JString,
+    user_id: JString,
+) -> jstring {
+    let gid = get_string(&mut env, guild_id);
+    let uid = get_string(&mut env, user_id);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.unban_member(&gid, &uid))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeGetGuildEmojis(
+    mut env: JNIEnv,
+    _class: JClass,
+    guild_id: JString,
+) -> jstring {
+    let gid = get_string(&mut env, guild_id);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.get_guild_emojis(&gid))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeGetGuildStickers(
+    mut env: JNIEnv,
+    _class: JClass,
+    guild_id: JString,
+) -> jstring {
+    let gid = get_string(&mut env, guild_id);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.get_guild_stickers(&gid))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeSendSticker(
+    mut env: JNIEnv,
+    _class: JClass,
+    channel_id: JString,
+    sticker_id: JString,
+    reply_to: JString,
+) -> jstring {
+    let cid = get_string(&mut env, channel_id);
+    let sid = get_string(&mut env, sticker_id);
+    let rep = get_string(&mut env, reply_to);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.send_sticker(&cid, &sid, &rep))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeGetGuildAuditLogs(
+    mut env: JNIEnv,
+    _class: JClass,
+    guild_id: JString,
+    limit: jint,
+) -> jstring {
+    let gid = get_string(&mut env, guild_id);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.get_guild_audit_logs(&gid, limit))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}

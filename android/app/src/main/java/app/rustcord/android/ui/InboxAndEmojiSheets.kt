@@ -322,14 +322,25 @@ private val EMOJI_CATEGORIES: List<Pair<String, List<Pair<String, String>>>> = l
 fun EmojiPickerSheet(
     title: String,
     recentEmojis: List<String>,
+    customEmojis: List<DiscordCustomEmoji> = emptyList(),
     onSelectEmoji: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val palette = LocalRustCordPalette.current
     var query by remember { mutableStateOf("") }
-    var selectedCategory by remember { mutableStateOf("Recent") }
+    var selectedCategory by remember { mutableStateOf(if (customEmojis.isNotEmpty()) "Server" else "Recent") }
 
-    val categories = remember { listOf("Recent") + EMOJI_CATEGORIES.map { it.first } }
+    val categories = remember(customEmojis.size) {
+        buildList {
+            if (customEmojis.isNotEmpty()) add("Server")
+            add("Recent")
+            addAll(EMOJI_CATEGORIES.map { it.first })
+        }
+    }
+    val filteredCustomEmojis = remember(query, customEmojis) {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) customEmojis else customEmojis.filter { it.name.lowercase().contains(q) }
+    }
     val displayedEmojis: List<String> = remember(query, selectedCategory, recentEmojis) {
         val q = query.trim().lowercase()
         if (q.isNotEmpty()) {
@@ -387,19 +398,42 @@ fun EmojiPickerSheet(
                     .height(260.dp)
                     .padding(bottom = 16.dp)
             ) {
-                items(displayedEmojis) { em ->
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(palette.chatBg)
-                            .clickable {
-                                onSelectEmoji(em)
-                                onDismiss()
-                            }
-                    ) {
-                        Text(em, fontSize = 24.sp)
+                if ((selectedCategory == "Server" || query.isNotBlank()) && filteredCustomEmojis.isNotEmpty()) {
+                    items(filteredCustomEmojis, key = { "ce_${it.id}" }) { ce ->
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(palette.chatBg)
+                                .clickable {
+                                    onSelectEmoji(ce.insertSyntax)
+                                    onDismiss()
+                                }
+                        ) {
+                            AsyncImage(
+                                model = ce.cdnUrl,
+                                contentDescription = ce.name,
+                                modifier = Modifier.size(30.dp)
+                            )
+                        }
+                    }
+                }
+                if (selectedCategory != "Server" || query.isNotBlank()) {
+                    items(displayedEmojis) { em ->
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(palette.chatBg)
+                                .clickable {
+                                    onSelectEmoji(em)
+                                    onDismiss()
+                                }
+                        ) {
+                            Text(em, fontSize = 24.sp)
+                        }
                     }
                 }
             }

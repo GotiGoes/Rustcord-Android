@@ -574,6 +574,40 @@ class TokenStorage(context: Context) {
         settingsPrefs.edit().putString("server_folders_json", arr.toString()).apply()
     }
 
+    fun getQuickSnippets(): List<QuickSnippet> {
+        val raw = settingsPrefs.getString("quick_snippets_json", null)
+        if (raw == null) {
+            return listOf(
+                QuickSnippet("def_shrug", "shrug", "¯\\_(ツ)_/¯"),
+                QuickSnippet("def_flip", "tableflip", "(╯°□°)╯︵ ┻━┻"),
+                QuickSnippet("def_unflip", "unflip", "┬─┬ノ( º _ ºノ)"),
+                QuickSnippet("def_lenny", "lenny", "( ͡° ͜ʖ ͡°)")
+            )
+        }
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val id = o.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val trigger = o.optString("trigger").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val text = o.optString("text").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                QuickSnippet(id = id, trigger = trigger, text = text)
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveQuickSnippets(snippets: List<QuickSnippet>) {
+        val arr = JSONArray()
+        snippets.forEach { s ->
+            arr.put(JSONObject().apply {
+                put("id", s.id)
+                put("trigger", s.trigger)
+                put("text", s.text)
+            })
+        }
+        settingsPrefs.edit().putString("quick_snippets_json", arr.toString()).apply()
+    }
+
     fun resetSettings() {
         val savedBookmarks = settingsPrefs.getString("bookmarks_json", null)
         val savedEmojis = settingsPrefs.getString("recent_emojis", null)
