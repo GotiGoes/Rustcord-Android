@@ -534,14 +534,10 @@ async fn run_session(
 
                         match event_name {
                             "READY_SUPPLEMENTAL" => {
-                                for p in data["merged_presences"]["friends"].as_array().into_iter().flatten() {
-                                    push_presence(event_queue, p);
-                                }
+                                push_presences(event_queue, &data["merged_presences"]["friends"], false);
                             }
                             "READY" => {
-                                for p in data["presences"].as_array().into_iter().flatten() {
-                                    push_presence(event_queue, p);
-                                }
+                                push_presences(event_queue, &data["presences"], true);
                                 if let Ok(mut seen) = LAST_PLATFORMS.lock() {
                                     *seen = None;
                                 }
@@ -662,6 +658,10 @@ async fn run_session(
                             | "CALL_DELETE"
                             | "VOICE_CHANNEL_EFFECT_SEND" => {
                                 push_event(event_queue, event_name, data);
+                            }
+                            "USER_SETTINGS_PROTO_UPDATE" => {
+                                // Folders or status changed elsewhere; the app re-reads them.
+                                push_event(event_queue, event_name, json!({}));
                             }
                             "GUILD_MEMBER_UPDATE" => {
                                 push_event(event_queue, event_name, data);
@@ -913,16 +913,21 @@ fn ready_sync(data: &serde_json::Value) -> serde_json::Value {
     serde_json::json!({ "unread": unread, "unread_guilds": unread_guilds, "muted_guilds": muted, "mentions": mentions, "notify": notify })
 }
 
-/// A starting presence, forwarded in the shape of the live event.
-fn push_presence(queue: &Arc<Mutex<Vec<UiGatewayEvent>>>, p: &serde_json::Value) {
-    let Some(id) = p["user_id"].as_str().or_else(|| p["user"]["id"].as_str()) else { return };
-    let activities: Vec<_> = p["activities"]
+/// The presences a session starts with, as one event so a long friend list
+/// can't crowd the queue. `reset` drops what was known before.
+fn push_presences(queue: &Arc<Mutex<Vec<UiGatewayEvent>>>, list: &Value, reset: bool) {
+    let items: Vec<Value> = list
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|a| a["type"] != 4)
-        .map(|a| serde_json::json!({ "type": a["type"], "name": a["name"], "details": a["details"], "state": a["state"], "image": a["assets"]["large_image"] }))
+        .filter_map(|p| {
+            let id = p["user_id"].as_str().or_else(|| p["user"]["id"].as_str())?;
+            let game = p["activities"]
+                .as_array()
+                .and_then(|a| a.iter().find(|a| a["type"] == 0))
+                .map(|a| a["name"].clone());
+            Some(json!({ "user_id": id, "status": p["status"], "game": game }))
+        })
         .collect();
-    let platforms: Vec<&str> = ["desktop", "mobile", "web"].into_iter().filter(|k| p["client_status"].get(*k).is_some()).collect();
-    push_event(queue, "PRESENCE_UPDATE", serde_json::json!({ "user_id": id, "status": p["status"], "platforms": platforms.join(","), "activities": activities }));
+    push_event(queue, "PRESENCES", json!({ "reset": reset, "items": items }));
 }

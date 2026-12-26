@@ -76,3 +76,13 @@ pub fn decode(settings: &[u8]) -> Option<Vec<Folder>> {
     }
     Some(out)
 }
+
+fn child(b: &[u8], number: u64) -> Option<&[u8]> {
+    fields(b)?.into_iter().find(|f| f.0 == number).map(|f| f.2)
+}
+
+/// Field 11 (status) → 2 (custom status) → 1 (text).
+pub fn custom_status(settings: &[u8]) -> Option<String> {
+    let text = child(child(child(settings, 11)?, 2)?, 1)?;
+    Some(String::from_utf8_lossy(text).into_owned())
+}

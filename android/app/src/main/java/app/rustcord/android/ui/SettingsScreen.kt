@@ -1,5 +1,6 @@
 package app.rustcord.android.ui
 
+import kotlinx.coroutines.launch
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -796,8 +797,21 @@ private fun ProfilesSettingsPage(
     var pronounsInput by remember { mutableStateOf("") }
     var bioInput by remember { mutableStateOf("") }
     var savingProfile by remember { mutableStateOf(false) }
+    var profileLoaded by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(state.currentUser?.id) {
+        val id = state.currentUser?.id ?: return@LaunchedEffect
+        app.rustcord.android.RustCordBridge.getUserProfile(id).onSuccess {
+            bioInput = it.bio.orEmpty()
+            pronounsInput = it.pronouns.orEmpty()
+            profileLoaded = true
+        }.onFailure { onFeedback("Couldn't load your profile: ${it.message}") }
+    }
+    androidx.compose.runtime.LaunchedEffect(state.customStatusText) {
+        onCustomStatusChange(state.customStatusText)
+    }
 
     SettingsSectionHeader("PROFILE EDITOR (DISCORD ACCOUNT)")
+    ProfilePreviewAndTag(state, displayNameInput, onFeedback, viewModel::refreshOwnUser)
     SettingsCard {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedTextField(
@@ -819,8 +833,8 @@ private fun ProfilesSettingsPage(
             )
             OutlinedTextField(
                 value = bioInput,
-                onValueChange = { bioInput = it.take(190) },
-                label = { Text("About Me (${bioInput.length}/190)") },
+                onValueChange = { bioInput = it.take(300) },
+                label = { Text("About Me (${bioInput.length}/300)") },
                 placeholder = { Text("Write a short bio…", color = palette.textMuted) },
                 minLines = 2,
                 maxLines = 4,
@@ -835,7 +849,7 @@ private fun ProfilesSettingsPage(
                         onFeedback(res.fold({ "Discord profile updated!" }, { "Update failed: ${it.message}" }))
                     }
                 },
-                enabled = !savingProfile,
+                enabled = profileLoaded && !savingProfile,
                 colors = ButtonDefaults.buttonColors(containerColor = palette.blurple),
                 shape = RoundedCornerShape(palette.controlCornerDp.dp)
             ) {
@@ -2069,5 +2083,56 @@ private fun SettingsActionRow(
             Text(title, color = fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             Text(subtitle, color = palette.textMuted, fontSize = 12.sp)
         }
+    }
+}
+
+@Composable
+private fun ProfilePreviewAndTag(state: RustCordUiState, name: String, onFeedback: (String) -> Unit, onTagChanged: () -> Unit) {
+    val palette = LocalRustCordPalette.current
+    val user = state.currentUser ?: return
+    var picking by remember { mutableStateOf(false) }
+    var chosen by remember { mutableStateOf<String?>(null) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            UserAvatar(user, size = 80)
+            if (state.customStatusText.isNotBlank()) {
+                androidx.compose.material3.Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = palette.elevatedBg,
+                    modifier = Modifier.padding(start = 10.dp)
+                ) { Text(state.customStatusText, color = palette.textPrimary, modifier = Modifier.padding(12.dp)) }
+            }
+        }
+        Text(name, color = palette.textPrimary, fontSize = 24.sp)
+        Text(listOfNotNull(user.username, user.serverTag).joinToString("   "), color = palette.textSecondary, fontSize = 13.sp)
+        androidx.compose.material3.OutlinedButton(onClick = { picking = true }, modifier = Modifier.fillMaxWidth()) {
+            Text("Server Tag: " + (chosen ?: user.serverTag ?: "None"))
+        }
+    }
+    if (picking) {
+        fun pick(guildId: String, label: String) {
+            picking = false
+            scope.launch {
+                app.rustcord.android.RustCordBridge.setServerTag(guildId)
+                    .onSuccess { chosen = label; onTagChanged(); onFeedback("Server tag updated.") }
+                    .onFailure { onFeedback("Couldn't set that tag: ${it.message}") }
+            }
+        }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { picking = false },
+            title = { Text("Server Tag") },
+            text = {
+                androidx.compose.foundation.lazy.LazyColumn {
+                    item { androidx.compose.material3.TextButton(onClick = { pick("", "None") }) { Text("None") } }
+                    items(state.guilds.size) { n ->
+                        val guild = state.guilds[n]
+                        androidx.compose.material3.TextButton(onClick = { pick(guild.id, guild.name) }) { Text(guild.name) }
+                    }
+                }
+            },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = { picking = false }) { Text("Cancel") } }
+        )
     }
 }

@@ -531,6 +531,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         olderMessagesJob?.cancel()
         olderMessagesJob = null
         cancelAllScheduledJobs()
+        CaptchaGate.dismiss()
         dataLoaded = false
         hasConnectedOnce = false
         lastTypingSentMs = 0L
@@ -648,6 +649,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         olderMessagesJob?.cancel()
         olderMessagesJob = null
         cancelAllScheduledJobs()
+        CaptchaGate.dismiss()
         dataLoaded = false
         pendingNotificationTarget = null
         hasConnectedOnce = false
@@ -742,11 +744,65 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    /** A fresh DM list keeps the previews and newer message ids seen live. */
+    private fun mergeDms(old: List<DiscordChannel>, fresh: List<DiscordChannel>): List<DiscordChannel> {
+        val known = old.associateBy { it.id }
+        return fresh.map { next -> mergeDm(known[next.id], next) }
+    }
+
+    private fun mergeDm(prev: DiscordChannel?, next: DiscordChannel): DiscordChannel {
+        if (prev == null) return next
+        val prevId = prev.lastMessageId?.toLongOrNull() ?: 0L
+        val nextId = next.lastMessageId?.toLongOrNull() ?: 0L
+        return next.copy(
+            recipients = next.recipients.ifEmpty { prev.recipients },
+            lastMessageId = if (prevId >= nextId) prev.lastMessageId else next.lastMessageId,
+            preview = if (prevId >= nextId) prev.preview else null
+        )
+    }
+
+    /** After a reconnect that couldn't resume, anything may have changed. */
+    private fun resyncAfterReconnect() {
+        val open = _state.value.selectedChannel?.id
+        messageCache.keys.toList().filter { it != open }.forEach { messageCache.remove(it) }
+        val userId = _state.value.currentUser?.id
+        viewModelScope.launch {
+            val guilds = RustCordBridge.getGuilds().getOrNull()
+            val dms = RustCordBridge.getDmChannels().getOrNull()
+            val rels = RustCordBridge.getRelationships().getOrNull()
+            if (_state.value.currentUser?.id != userId) return@launch
+            _state.update {
+                it.copy(
+                    guilds = guilds ?: it.guilds,
+                    dmChannels = dms?.let { list -> mergeDms(it.dmChannels, list) } ?: it.dmChannels,
+                    relationships = rels ?: it.relationships
+                )
+            }
+            syncServerFolders()
+        }
+    }
+
+    fun refreshOwnUser() {
+        val userId = _state.value.currentUser?.id ?: return
+        viewModelScope.launch {
+            RustCordBridge.getUserProfile(userId).onSuccess { profile ->
+                _state.update {
+                    if (it.currentUser?.id != userId) it else it.copy(
+                        currentUser = it.currentUser.copy(
+                            serverTag = profile.user.serverTag,
+                            serverTagBadgeUrl = profile.user.serverTagBadgeUrl
+                        )
+                    )
+                }
+            }
+        }
+    }
+
     fun selectDirectMessages() {
         _state.update { it.copy(selectedGuildId = null) }
         viewModelScope.launch {
             RustCordBridge.getDmChannels().onSuccess { dms ->
-                _state.update { it.copy(dmChannels = dms) }
+                _state.update { it.copy(dmChannels = mergeDms(it.dmChannels, dms)) }
             }
         }
     }
@@ -2705,7 +2761,9 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
     /** Imports Discord's folders, keeping the ones made on this phone. */
     private fun syncServerFolders() {
         viewModelScope.launch {
+            val userId = _state.value.currentUser?.id
             RustCordBridge.getFolders().onSuccess { arr ->
+                if (_state.value.currentUser?.id != userId) return@onSuccess
                 val local = _state.value.serverFolders.filterNot { it.id.startsWith("discord_") }
                 val taken = local.flatMap { it.guildIds }.toSet()
                 val order = (0 until arr.length()).flatMap { i ->
@@ -2713,6 +2771,10 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                     (0 until ids.length()).map { ids.getString(it) }
                 }
                 _state.update { it.copy(guildOrder = order) }
+                (0 until arr.length()).map { arr.getJSONObject(it) }
+                    .firstOrNull { it.optString("id") == "status" }
+                    ?.optString("name")
+                    ?.let { text -> _state.update { it.copy(customStatusText = text) } }
                 val synced = (0 until arr.length()).mapNotNull { i ->
                     val o = arr.getJSONObject(i)
                     if (o.getString("id") == "0") return@mapNotNull null
@@ -3526,6 +3588,22 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                 }.toMap()
                 _state.update { it.copy(guildEmojis = it.guildEmojis + found) }
             }
+            "PRESENCES" -> {
+                val items = payload.optJSONArray("items")
+                _state.update { cur ->
+                    val reset = payload.optBoolean("reset")
+                    val statuses = if (reset) HashMap<String, String>() else HashMap(cur.presenceStatuses)
+                    val games = if (reset) HashMap<String, String>() else HashMap(cur.presenceGames)
+                    for (i in 0 until (items?.length() ?: 0)) {
+                        val p = items?.optJSONObject(i) ?: continue
+                        val id = p.optString("user_id")
+                        statuses[id] = p.optString("status", "offline")
+                        if (p.isNull("game")) games.remove(id) else games[id] = p.optString("game")
+                    }
+                    cur.copy(presenceStatuses = statuses, presenceGames = games)
+                }
+            }
+            "USER_SETTINGS_PROTO_UPDATE" -> syncServerFolders()
             "PRESENCE_UPDATE" -> {
                 val userId = payload.optString("user_id")
                 val list = payload.optJSONArray("activities")
@@ -3587,6 +3665,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                     if (!resumed) {
                         _state.update { it.copy(voiceParticipants = emptyMap()) }
                         if (hasConnectedOnce) {
+                            resyncAfterReconnect()
                             _state.value.selectedChannel?.let { openCh ->
                                 refetchChannelSilently(openCh.id)
                             }
@@ -3784,6 +3863,13 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                 }
             }
             "MESSAGE_UPDATE" -> {
+                if (payload.has("content")) _state.update { cur ->
+                    cur.copy(dmChannels = cur.dmChannels.map {
+                        if (it.id == payload.optString("channel_id") && it.lastMessageId == payload.optString("id")) {
+                            it.copy(preview = it.preview?.substringBefore(": ")?.let { who -> "$who: ${payload.optString("content")}" })
+                        } else it
+                    })
+                }
                 val id = payload.optString("id")
                 val cid = payload.optString("channel_id")
                 val hasContent = payload.has("content") && !payload.isNull("content")
@@ -3839,6 +3925,11 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
             "MESSAGE_DELETE" -> {
                 val id = payload.optString("id")
                 val cid = payload.optString("channel_id")
+                _state.update { cur ->
+                    cur.copy(dmChannels = cur.dmChannels.map {
+                        if (it.id == cid && it.lastMessageId == id) it.copy(preview = null) else it
+                    })
+                }
                 if (RencordRegistry.MESSAGE_LOGGER in _state.value.enabledPlugins) {
                     _state.update { cur ->
                         cur.copy(deletedMessageIds = cur.deletedMessageIds + id)
@@ -3886,10 +3977,11 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                 if (ch.id.isNotBlank()) {
                     _state.update { cur ->
                         if (ch.type == 1 || ch.type == 3) {
-                            val updatedDms = (listOf(ch) + cur.dmChannels.filterNot { it.id == ch.id })
+                            val merged = mergeDm(cur.dmChannels.firstOrNull { it.id == ch.id }, ch)
+                            val updatedDms = (listOf(merged) + cur.dmChannels.filterNot { it.id == ch.id })
                             cur.copy(
                                 dmChannels = updatedDms,
-                                selectedChannel = if (cur.selectedChannel?.id == ch.id) ch else cur.selectedChannel
+                                selectedChannel = if (cur.selectedChannel?.id == ch.id) merged else cur.selectedChannel
                             )
                         } else if (!ch.guildId.isNullOrBlank()) {
                             val gid = ch.guildId

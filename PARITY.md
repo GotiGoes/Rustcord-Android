@@ -12,6 +12,21 @@ items were checked only by searching the code, so verify before planning work on
 - BetterFolders (partial): one open folder at a time, icon previews and badges on closed folders
 - RelationshipNotifier (partial): notice when you lose access to a server while connected
 
+## Fixed in 1.34.1
+- Lists refresh after a reconnect that could not resume
+- DM previews and order survive reloads, edits and deletes
+- Folder and status changes made elsewhere are picked up
+- Results from a previous account are ignored after switching
+
+## Added in 1.34.0
+- Profile editor preview with status bubble; server tag picker
+- Bio limit is 300 characters
+
+## Added in 1.33.0
+- Lottie stickers animate
+- Profile editor loads your bio, pronouns and custom status
+- Server tag on profiles; status dot and mention count in the chat header
+
 ## Added in 1.32.0
 - Search button in the DM header row
 - Server tags, avatar decorations and nameplates in the DM list

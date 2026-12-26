@@ -44,6 +44,15 @@ fun StickerRow(stickers: List<DiscordSticker>) {
                         .size(200.dp)
                         .clip(RoundedCornerShape(8.dp))
                 )
+            } else if (sticker.formatType == 3) {
+                val composition by com.airbnb.lottie.compose.rememberLottieComposition(
+                    com.airbnb.lottie.compose.LottieCompositionSpec.Url("https://discord.com/stickers/${sticker.id}.json")
+                )
+                com.airbnb.lottie.compose.LottieAnimation(
+                    composition = composition,
+                    iterations = com.airbnb.lottie.compose.LottieConstants.IterateForever,
+                    modifier = Modifier.size(160.dp)
+                )
             } else {
                 Surface(
                     shape = RoundedCornerShape(8.dp),

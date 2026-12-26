@@ -1087,6 +1087,12 @@ fun UserProfileSheet(
                                 color = palette.textMuted,
                                 fontSize = 13.sp
                             )
+                            (profile?.user?.serverTag ?: user.serverTag)?.let { tag ->
+                                Spacer(Modifier.width(8.dp))
+                                Surface(shape = RoundedCornerShape(6.dp), color = palette.chatBg) {
+                                    Text(tag, color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                                }
+                            }
                             profile?.pronouns?.takeIf { it.isNotBlank() }?.let { pr ->
                                 Text(
                                     text = " • $pr",

@@ -1096,6 +1096,23 @@ pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeDeleteMent
 }
 
 #[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeSetServerTag(
+    mut env: JNIEnv,
+    _class: JClass,
+    guild_id: JString,
+) -> jstring {
+    let gid = get_string(&mut env, guild_id);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.set_server_tag(&gid))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeCreateChannel(
     mut env: JNIEnv,
     _class: JClass,

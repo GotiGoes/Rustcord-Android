@@ -957,14 +957,12 @@ impl DiscordHttp {
             .request_json(Method::GET, "/users/@me/settings-proto/1", None)
             .await?;
         let b64 = v.get("settings").and_then(Value::as_str).unwrap_or_default();
-        let folders = base64::engine::general_purpose::STANDARD
-            .decode(b64)
-            .ok()
-            .and_then(|bytes| crate::folders::decode(&bytes));
+        let bytes = base64::engine::general_purpose::STANDARD.decode(b64).ok();
+        let status = bytes.as_deref().and_then(crate::folders::custom_status).unwrap_or_default();
+        let folders = bytes.and_then(|bytes| crate::folders::decode(&bytes));
         // A decode failure must not look like "no folders".
         let folders = folders.ok_or_else(|| anyhow!("couldn't read server folders"))?;
-        Ok(Value::Array(
-            folders
+        let mut list: Vec<Value> = folders
                 .into_iter()
                 .map(|f| {
                     json!({
@@ -974,8 +972,9 @@ impl DiscordHttp {
                         "guild_ids": f.guild_ids.iter().map(u64::to_string).collect::<Vec<_>>(),
                     })
                 })
-                .collect(),
-        ))
+                .collect();
+        list.push(json!({ "id": "status", "name": status, "guild_ids": [] }));
+        Ok(Value::Array(list))
     }
 
     pub async fn leave_guild(&self, guild_id: &str) -> Result<Value> {
@@ -1090,6 +1089,15 @@ impl DiscordHttp {
         };
         let body = json!({ "nick": val });
         self.request_json(Method::PATCH, &path, Some(body)).await
+    }
+
+    /// An empty guild id takes the tag off.
+    pub async fn set_server_tag(&self, guild_id: &str) -> Result<Value> {
+        let body = json!({
+            "identity_guild_id": if guild_id.is_empty() { None } else { Some(guild_id) },
+            "identity_enabled": !guild_id.is_empty()
+        });
+        self.request_json(Method::PUT, "/users/@me/clan", Some(body)).await
     }
 
     pub async fn update_my_profile(

@@ -434,7 +434,19 @@ fun MainScreen(
                     ),
                     navigationIcon = {
                         IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                            Icon(Icons.Rounded.Menu, contentDescription = "Open channels")
+                            Box {
+                                Icon(Icons.Rounded.Menu, contentDescription = "Open channels")
+                                val unreadMentions = state.mentionCounts.values.sum()
+                                if (unreadMentions > 0) {
+                                    Text(
+                                        if (unreadMentions > 99) "99+" else "$unreadMentions",
+                                        color = Color.White,
+                                        fontSize = 9.sp,
+                                        modifier = Modifier.align(Alignment.BottomEnd).offset(x = 6.dp, y = 6.dp)
+                                            .clip(CircleShape).background(LocalRustCordPalette.current.dnd).padding(horizontal = 4.dp)
+                                    )
+                                }
+                            }
                         }
                     },
                     title = {
@@ -448,7 +460,18 @@ fun MainScreen(
                                 .padding(vertical = 4.dp)
                         ) {
                             if (isDm) {
-                                UserAvatar(ch?.recipients?.firstOrNull(), size = 30)
+                                Box {
+                                    UserAvatar(ch?.recipients?.firstOrNull(), size = 32)
+                                    if (ch?.type == 1) {
+                                        val dot = when (state.presenceStatuses[ch.recipients.firstOrNull()?.id]) {
+                                            "online" -> LocalRustCordPalette.current.online
+                                            "idle" -> Color(0xFFF0B232)
+                                            "dnd" -> LocalRustCordPalette.current.dnd
+                                            else -> LocalRustCordPalette.current.textMuted
+                                        }
+                                        Box(Modifier.align(Alignment.BottomEnd).size(10.dp).clip(CircleShape).background(dot))
+                                    }
+                                }
                                 Spacer(Modifier.width(9.dp))
                             } else if (ch != null) {
                                 Icon(
@@ -2604,7 +2627,7 @@ private fun DiscordDrawerContent(
                 val folderedIds = state.serverFolders.flatMap { it.guildIds }.toSet()
                 val order = state.guildOrder.withIndex().associate { it.value to it.index }
                 val entries: List<Pair<Any, Int>> = (
-                    state.serverFolders.map { f -> (f as Any) to (f.guildIds.minOfOrNull { order[it] ?: -1 } ?: -1) } +
+                    state.serverFolders.filter { f -> state.guilds.any { it.id in f.guildIds } }.map { f -> (f as Any) to (f.guildIds.minOfOrNull { order[it] ?: -1 } ?: -1) } +
                         state.guilds.filterNot { it.id in folderedIds }.map { (it as Any) to (order[it.id] ?: -1) }
                     ).sortedBy { it.second }
                 entries.forEach { (entry, _) ->

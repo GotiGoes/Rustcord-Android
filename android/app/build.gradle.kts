@@ -6,7 +6,7 @@ plugins {
 
 // Bump this for every release; versionCode is derived from it, so it never
 // depends on the CI run number (which restarts in a new repo).
-val appVersion = "1.32.0"
+val appVersion = "1.34.1"
 val appVersionCode = appVersion.split(".").map { it.toInt() }
     .let { (major, minor, patch) -> major * 1_000_000 + minor * 1_000 + patch }
 
@@ -103,6 +103,7 @@ dependencies {
 
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("io.coil-kt:coil-gif:2.7.0")
+    implementation("com.airbnb.android:lottie-compose:6.4.0")
     implementation("androidx.media3:media3-exoplayer:1.4.1")
     implementation("androidx.media3:media3-ui:1.4.1")
     implementation("androidx.media3:media3-exoplayer-hls:1.4.1")
