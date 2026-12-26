@@ -58,11 +58,7 @@ import kotlinx.coroutines.withContext
 fun MainScreen(
     state: RustCordUiState,
     viewModel: RustCordViewModel,
-    onOpenSettings: () -> Unit,
-    onOpenServerInfo: () -> Unit = {},
-    onOpenJoinServer: () -> Unit = {},
-    onToggleFolderExpanded: (String) -> Unit = {},
-    onTogglePinDm: (String) -> Unit = {}
+    onOpenSettings: () -> Unit
 ) {
     val palette = LocalRustCordPalette.current
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -2033,7 +2029,11 @@ private fun DiscordDrawerContent(
     onToggleFavorite: (DiscordChannel) -> Unit,
     onRemoveFavorite: (String) -> Unit,
     onOpenAccountSwitcher: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onOpenServerInfo: () -> Unit = {},
+    onOpenJoinServer: () -> Unit = {},
+    onToggleFolderExpanded: (String) -> Unit = {},
+    onTogglePinDm: (String) -> Unit = {}
 ) {
     Column(modifier = Modifier.fillMaxSize().systemBarsPadding()) {
         Row(modifier = Modifier.weight(1f)) {
