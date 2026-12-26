@@ -70,7 +70,8 @@ fun MessageComponents(message: DiscordMessage) {
                         ) { Text(c.label()) }
                     }
                     3 -> SelectMenu(c, enabled) { send(c, it) }
-                    else -> OutlinedButton(enabled = false, onClick = {}) { Text("Unsupported menu") }
+                    5, 6, 7, 8 -> EntityMenu(c, message.channelId, enabled) { send(c, it) }
+                    else -> {}
                 }
             }
         }
@@ -113,5 +114,42 @@ private fun SelectMenu(c: JSONObject, enabled: Boolean, onSubmit: (List<String>)
                 )
             }
         }
+    }
+}
+
+/** User (5), role (6), mentionable (7) and channel (8) menus: fetch choices, then reuse SelectMenu. */
+@Composable
+private fun EntityMenu(c: JSONObject, channelId: String, enabled: Boolean, onSubmit: (List<String>) -> Unit) {
+    var query by remember { mutableStateOf("") }
+    var options by remember { mutableStateOf(emptyList<Pair<String, String>>()) }
+    val type = c.optInt("type")
+    LaunchedEffect(query) {
+        val guild = RustCordBridge.joinApi("GET", "/channels/$channelId").getOrNull()?.optString("guild_id")
+            ?: return@LaunchedEffect
+        val found = mutableListOf<Pair<String, String>>()
+        if ((type == 5 || type == 7) && query.isNotBlank()) {
+            RustCordBridge.listApi("/guilds/$guild/members/search?limit=20&query=${android.net.Uri.encode(query)}")
+                .onSuccess { a ->
+                    a.objects().mapNotNull { it.optJSONObject("user") }
+                        .forEach { found.add(it.optString("id") to "@${it.optString("username")}") }
+                }
+        }
+        if (type != 5) {
+            RustCordBridge.listApi("/guilds/$guild/${if (type == 8) "channels" else "roles"}")
+                .onSuccess { a ->
+                    a.objects().filter { it.optString("name").contains(query, ignoreCase = true) }
+                        .forEach { found.add(it.optString("id") to it.optString("name")) }
+                }
+        }
+        options = found.take(25)
+    }
+    Column {
+        if (type == 5 || type == 7 || options.size >= 25) {
+            OutlinedTextField(query, { query = it }, singleLine = true, label = { Text("Search") })
+        }
+        val menu = JSONObject(c.toString()).put("options", JSONArray(options.map {
+            JSONObject().put("value", it.first).put("label", it.second)
+        }))
+        SelectMenu(menu, enabled, onSubmit)
     }
 }

@@ -591,7 +591,7 @@ impl DiscordHttp {
 
     /// For the server-joining screens, which build their own requests in Kotlin.
     pub async fn join_api(&self, method: &str, path: &str, body: &str) -> Result<Value> {
-        if !(path.starts_with("/guilds/") || path.starts_with("/discoverable-guilds")) {
+        if !(path.starts_with("/guilds/") || path.starts_with("/discoverable-guilds") || path.starts_with("/channels/") || path.starts_with("/webhooks/") || path.starts_with("/users/@me/guilds/")) {
             return Err(anyhow!("Path not allowed"));
         }
         let method = Method::from_bytes(method.as_bytes())?;

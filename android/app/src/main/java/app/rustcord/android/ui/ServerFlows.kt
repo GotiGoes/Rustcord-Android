@@ -19,6 +19,7 @@ import org.json.JSONObject
 object ServerFlows {
     var discover by mutableStateOf(false)
     var setupGuildId by mutableStateOf<String?>(null)
+    var adminGuildId by mutableStateOf<String?>(null)
 }
 
 private fun JSONArray?.items(): List<JSONObject> =
@@ -28,6 +29,7 @@ private fun JSONArray?.items(): List<JSONObject> =
 fun ServerFlowHost(onJoined: () -> Unit) {
     if (ServerFlows.discover) DiscoverDialog(onJoined)
     ServerFlows.setupGuildId?.let { id -> key(id) { SetupDialog(id) } }
+    ServerFlows.adminGuildId?.let { id -> key(id) { AdminDialog(id) } }
 }
 
 @Composable
@@ -37,6 +39,8 @@ private fun DiscoverDialog(onJoined: () -> Unit) {
     var guilds by remember { mutableStateOf(emptyList<JSONObject>()) }
     var status by remember { mutableStateOf<String?>(null) }
     var joining by remember { mutableStateOf(false) }
+    var handOff by remember { mutableStateOf<String?>(null) }
+    val uri = androidx.compose.ui.platform.LocalUriHandler.current
 
     fun search() {
         status = "Loading…"
@@ -57,10 +61,14 @@ private fun DiscoverDialog(onJoined: () -> Unit) {
         onDismissRequest = { ServerFlows.discover = false },
         title = { Text("Discover servers") },
         text = {
-            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+            Column(Modifier.heightIn(max = 420.dp)) {
                 OutlinedTextField(query, { query = it }, singleLine = true, label = { Text("Search") })
-                TextButton(onClick = { search() }) { Text("Search") }
+                TextButton(onClick = { handOff = null; search() }) { Text("Search") }
                 status?.let { Text(it) }
+                handOff?.let { url ->
+                    TextButton(onClick = { runCatching { uri.openUri(url) } }) { Text("Open Discord") }
+                }
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                 guilds.forEach { g ->
                     Text(g.optString("name"), style = MaterialTheme.typography.titleSmall)
                     Text(g.optString("description").takeIf { it != "null" }.orEmpty(), maxLines = 2)
@@ -75,10 +83,20 @@ private fun DiscoverDialog(onJoined: () -> Unit) {
                                     ServerFlows.discover = false
                                     ServerFlows.setupGuildId = id
                                 }
-                                .onFailure { status = "Couldn't join: ${it.message}" }
+                                .onFailure { err ->
+                                    if (err.message?.contains("captcha_") == true) {
+                                        val code = g.optString("vanity_url_code").takeIf { it.isNotBlank() && it != "null" }
+                                        handOff = if (code != null) "https://discord.com/invite/$code"
+                                        else "https://discord.com/guild-discovery"
+                                        status = "Discord wants a verification check to join ${g.optString("name")}. Join in the official app or website with this account."
+                                    } else {
+                                        status = "Couldn't join: ${err.message}"
+                                    }
+                                }
                             joining = false
                         }
                     }) { Text("Join") }
+                }
                 }
             }
         },
@@ -93,6 +111,7 @@ private fun SetupDialog(guildId: String) {
     var prompts by remember { mutableStateOf(emptyList<JSONObject>()) }
     var picked by remember { mutableStateOf(emptySet<String>()) }
     var agreed by remember { mutableStateOf(false) }
+    val answers = remember { mutableStateMapOf<Int, String>() }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -111,7 +130,11 @@ private fun SetupDialog(guildId: String) {
 
     val fields = rules?.optJSONArray("form_fields").items()
     // Only the accept-the-rules field can be answered here; written questions can't yet.
-    val termsOnly = fields.all { it.optString("field_type") == "TERMS" }
+    val written = setOf("TEXT_INPUT", "PARAGRAPH")
+    val supportedForm = fields.all { it.optString("field_type") == "TERMS" || it.optString("field_type") in written }
+    val filled = fields.indices.all {
+        fields[it].optString("field_type") !in written || !fields[it].optBoolean("required") || !answers[it].isNullOrBlank()
+    }
     val answered = prompts.all { p ->
         !p.optBoolean("required") || p.optJSONArray("options").items().any { it.optString("id") in picked }
     }
@@ -122,7 +145,10 @@ private fun SetupDialog(guildId: String) {
             runCatching {
                 val r = rules
                 if (r != null && agreed) {
-                    fields.forEach { it.put("response", true) }
+                    fields.forEachIndexed { i, field ->
+                        if (field.optString("field_type") in written) field.put("response", answers[i].orEmpty())
+                        else field.put("response", true)
+                    }
                     RustCordBridge.joinApi("PUT", "/guilds/$guildId/requests/@me", JSONObject()
                         .put("version", r.optString("version"))
                         .put("form_fields", JSONArray(fields))).getOrThrow()
@@ -153,19 +179,22 @@ private fun SetupDialog(guildId: String) {
             Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                 if (loading) Text("Loading…")
                 else if (rules == null && prompts.isEmpty()) Text("Nothing to set up for this server.")
-                fields.forEach { f ->
+                fields.forEachIndexed { i, f ->
                     Text(f.optString("label"), style = MaterialTheme.typography.titleSmall)
                     val values = f.optJSONArray("values")
                     if (values != null) (0 until values.length()).forEach { Text("${it + 1}. ${values.optString(it)}") }
+                    if (f.optString("field_type") in written) {
+                        OutlinedTextField(answers[i].orEmpty(), { answers[i] = it })
+                    }
                 }
                 if (rules != null) {
-                    if (termsOnly) Row(
+                    if (supportedForm) Row(
                         Modifier.clickable { agreed = !agreed },
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Checkbox(agreed, { agreed = it })
                         Text("I agree to the rules")
-                    } else Text("This server asks written questions, which aren't supported yet.")
+                    } else Text("This form has a question type that isn't supported yet.")
                 }
                 prompts.forEach { p ->
                     Text(p.optString("title"), style = MaterialTheme.typography.titleSmall)
@@ -189,7 +218,7 @@ private fun SetupDialog(guildId: String) {
             }
         },
         confirmButton = {
-            val ready = !loading && answered && (agreed || prompts.isNotEmpty())
+            val ready = !loading && answered && (if (rules != null) agreed && filled else prompts.isNotEmpty())
             TextButton(enabled = ready, onClick = { submit() }) { Text("Submit") }
         },
         dismissButton = { TextButton(onClick = { ServerFlows.setupGuildId = null }) { Text("Close") } }

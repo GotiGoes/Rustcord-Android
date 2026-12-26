@@ -1,5 +1,13 @@
 package app.rustcord.android.ui
 
+import androidx.compose.material.icons.rounded.MusicNote
+
+import androidx.compose.material.icons.rounded.Translate
+
+import androidx.compose.material.icons.rounded.Bolt
+
+import androidx.compose.foundation.text.appendInlineContent
+
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -1026,8 +1034,23 @@ fun MainScreen(
                                 )
                             }
                             items(state.recentEmojis.ifEmpty { listOf("😂", "🔥", "❤️", "👍", "😭", "💀", "✨", "🎉") }) { em ->
+                                val custom = Regex("<(a?):\\w+:(\\d+)>").matchEntire(em)
                                 Text(
-                                    text = em,
+                                    text = androidx.compose.ui.text.buildAnnotatedString {
+                                        if (custom == null) append(em) else appendInlineContent("e", "emoji")
+                                    },
+                                    inlineContent = if (custom == null) emptyMap() else mapOf(
+                                        "e" to androidx.compose.foundation.text.InlineTextContent(
+                                            androidx.compose.ui.text.Placeholder(26.sp, 26.sp, androidx.compose.ui.text.PlaceholderVerticalAlign.Center)
+                                        ) {
+                                            val ext = if (custom.groupValues[1] == "a") "gif" else "png"
+                                            AsyncImage(
+                                                model = "https://cdn.discordapp.com/emojis/${custom.groupValues[2]}.$ext?size=64",
+                                                contentDescription = "Custom emoji",
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        }
+                                    ),
                                     fontSize = 22.sp,
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
@@ -1597,6 +1620,24 @@ fun MainScreen(
                     }
                 }
                 HorizontalDivider(color = LocalRustCordPalette.current.divider, modifier = Modifier.padding(vertical = 8.dp))
+                SheetActionRow(Icons.Rounded.Bolt, "Super react") {
+                    MessageExtras.superTarget = msg
+                    selectedMessageForMenu = null
+                }
+                if (msg.content.isNotBlank()) {
+                    SheetActionRow(Icons.Rounded.Translate, "Translate (sends text to Google)") {
+                        MessageExtras.translateText = msg.content
+                        selectedMessageForMenu = null
+                    }
+                }
+                val spotify = Regex("https://open\\.spotify\\.com/[^\\s>)|]+").find(msg.content)?.value
+                if (spotify != null) {
+                    val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+                    SheetActionRow(Icons.Rounded.MusicNote, "Open in Spotify") {
+                        runCatching { uriHandler.openUri(spotify) }
+                        selectedMessageForMenu = null
+                    }
+                }
                 SheetActionRow(Icons.Rounded.Reply, "Reply") {
                     viewModel.startReply(msg)
                     selectedMessageForMenu = null
@@ -2836,6 +2877,8 @@ private fun DiscordDrawerContent(
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                                             )
                                         }
+                                    } else if (!selected && (state.mentionCounts[ch.id] ?: 0) > 0) {
+                                        Badge { Text("${state.mentionCounts[ch.id]}") }
                                     } else if (unread && !selected) {
                                         Box(
                                             modifier = Modifier

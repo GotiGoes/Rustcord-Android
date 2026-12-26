@@ -248,6 +248,10 @@ object RustCordBridge {
             }
         }
 
+    /** Like [joinApi], for endpoints that answer with a list. */
+    suspend fun listApi(path: String): Result<JSONArray> =
+        withContext(Dispatchers.IO) { unwrapArray(nativeJoinApi("GET", path, "")) }
+
     suspend fun triggerTyping(channelId: String): Unit = withContext(Dispatchers.IO) {
         nativeTriggerTyping(channelId)
     }

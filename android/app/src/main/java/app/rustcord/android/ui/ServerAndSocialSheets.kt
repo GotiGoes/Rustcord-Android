@@ -726,6 +726,9 @@ fun ServerInfoAndSettingsSheet(
             OutlinedButton(onClick = { ServerFlows.setupGuildId = guild.id }, modifier = Modifier.fillMaxWidth()) {
                 Text("Rules & server setup")
             }
+            OutlinedButton(onClick = { ServerFlows.adminGuildId = guild.id }, modifier = Modifier.fillMaxWidth()) {
+                Text("Notifications & server tools")
+            }
 
             // Danger Zone: Leave Server
             OutlinedButton(

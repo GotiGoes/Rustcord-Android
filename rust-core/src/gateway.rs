@@ -829,5 +829,11 @@ fn ready_sync(data: &serde_json::Value) -> serde_json::Value {
             (pinged || (!is_muted && last > snowflake(&r["last_message_id"]))).then_some(id)
         })
         .collect();
-    serde_json::json!({ "unread": unread, "muted_guilds": muted })
+    let mentions: serde_json::Map<String, Value> = list(&data["read_state"])
+        .iter()
+        .filter(|r| r["mention_count"].as_u64().unwrap_or(0) > 0)
+        .filter_map(|r| Some((r["id"].as_str()?.to_string(), r["mention_count"].clone())))
+        .collect();
+    let notify = list(&data["user_guild_settings"]);
+    serde_json::json!({ "unread": unread, "muted_guilds": muted, "mentions": mentions, "notify": notify })
 }

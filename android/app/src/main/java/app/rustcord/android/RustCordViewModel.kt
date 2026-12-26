@@ -49,6 +49,7 @@ data class RustCordUiState(
     val loadingGuildId: String? = null,
     val collapsedCategoryIds: Set<String> = emptySet(),
     val unreadChannelIds: Set<String> = emptySet(),
+    val mentionCounts: Map<String, Int> = emptyMap(),
     val selectedChannel: DiscordChannel? = null,
     val messages: List<DiscordMessage> = emptyList(),
     val pinnedMessages: List<DiscordMessage> = emptyList(),
@@ -790,6 +791,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                 isLoadingMessages = cached == null,
                 isLoadingOlder = false,
                 unreadChannelIds = it.unreadChannelIds - channel.id,
+                mentionCounts = it.mentionCounts - channel.id,
                 mentionsInbox = it.mentionsInbox.filterNot { m -> m.channelId == channel.id },
                 replyingTo = null,
                 editingMessage = null,
@@ -2239,6 +2241,8 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                         )
                     }
                     showToast("Joined ${info.guildName}!")
+                    reloadGuilds()
+                    app.rustcord.android.ui.ServerFlows.setupGuildId = info.guildId
                     onJoined()
                 }
                 .onFailure { err ->
@@ -3219,11 +3223,20 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                         cur.copy(mentionsInbox = (listOf(mentionItem) + cur.mentionsInbox.filterNot { it.messageId == msg.id }).take(50))
                     }
                 }
+                val prefs = getApplication<android.app.Application>().getSharedPreferences("notify", 0)
+                val gidForPrefs = payload.optString("guild_id")
+                val level = prefs.getInt("level_$gidForPrefs", 1) // 0 all, 1 mentions, 2 nothing
+                val everyoneOnly = ("@everyone" in msg.content || "@here" in msg.content) && "<@$myId>" !in msg.content
+                val pings = mentionsMe && !(everyoneOnly && prefs.getBoolean("suppress_$gidForPrefs", false))
+                val alerts = isDm || (level != 2 && (level == 0 || pings))
+                if (pings && msg.author.id != myId && !(isAppInForeground && curState.selectedChannel?.id == msg.channelId)) {
+                    _state.update { it.copy(mentionCounts = it.mentionCounts + (msg.channelId to (it.mentionCounts[msg.channelId] ?: 0) + 1)) }
+                }
                 if (msg.author.id != myId &&
                     curState.soundEffectsEnabled &&
                     !curState.streamerMode &&
                     curState.presenceStatus != "dnd" &&
-                    (isDm || mentionsMe)
+                    alerts
                 ) {
                     SoundEffects.playNotification(getApplication())
                 }
@@ -3231,7 +3244,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                     curState.notificationsEnabled &&
                     !curState.streamerMode &&
                     curState.presenceStatus != "dnd" &&
-                    (isDm || mentionsMe) &&
+                    alerts &&
                     (!isAppInForeground || curState.selectedChannel?.id != msg.channelId)
                 ) {
                     val chLabel = curState.dmChannels.firstOrNull { it.id == msg.channelId }?.displayName
@@ -3300,6 +3313,17 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                     payload.optJSONArray(key)?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() }.orEmpty()
                 val muted = ids("muted_guilds")
                 storage.setMutedGuildIds(muted)
+                val edit = getApplication<android.app.Application>().getSharedPreferences("notify", 0).edit().clear()
+                payload.optJSONArray("notify")?.let { a ->
+                    for (i in 0 until a.length()) {
+                        val g = a.getJSONObject(i)
+                        edit.putInt("level_${g.optString("guild_id")}", g.optInt("message_notifications", 1))
+                        edit.putBoolean("suppress_${g.optString("guild_id")}", g.optBoolean("suppress_everyone"))
+                    }
+                }
+                edit.apply()
+                val counts = payload.optJSONObject("mentions")
+                _state.update { s -> s.copy(mentionCounts = counts?.keys()?.asSequence()?.associateWith { counts.getInt(it) }.orEmpty()) }
                 _state.update {
                     it.copy(
                         mutedGuildIds = muted,
