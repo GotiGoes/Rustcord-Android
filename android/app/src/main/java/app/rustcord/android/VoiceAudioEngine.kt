@@ -9,6 +9,9 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.os.Build
@@ -59,6 +62,12 @@ class VoiceAudioEngine(
     @Volatile private var outputRoute: AudioOutputRoute = AudioOutputRoute.SPEAKER
     @Volatile private var pushToTalkEnabled: Boolean = false
     @Volatile private var pttActive: Boolean = false
+    @Volatile private var noiseSuppressionEnabled: Boolean = true
+    @Volatile private var echoCancellationEnabled: Boolean = true
+    @Volatile private var autoGainControlEnabled: Boolean = true
+    private var activeNoiseSuppressor: NoiseSuppressor? = null
+    private var activeEchoCanceler: AcousticEchoCanceler? = null
+    private var activeAutoGain: AutomaticGainControl? = null
 
     private val ssrcToUser = ConcurrentHashMap<Int, String>()
     private val userVolumes = ConcurrentHashMap<String, Float>()
@@ -77,6 +86,49 @@ class VoiceAudioEngine(
     fun setMuteDeaf(selfMute: Boolean, selfDeaf: Boolean) {
         muted = selfMute
         deafened = selfDeaf
+    }
+
+    fun setAudioEffects(noiseSuppression: Boolean, echoCancellation: Boolean, autoGainControl: Boolean) {
+        noiseSuppressionEnabled = noiseSuppression
+        echoCancellationEnabled = echoCancellation
+        autoGainControlEnabled = autoGainControl
+        runCatching { activeNoiseSuppressor?.enabled = noiseSuppression }
+        runCatching { activeEchoCanceler?.enabled = echoCancellation }
+        runCatching { activeAutoGain?.enabled = autoGainControl }
+    }
+
+    private fun attachAudioEffects(sessionId: Int) {
+        releaseAudioEffects()
+        runCatching {
+            if (NoiseSuppressor.isAvailable()) {
+                activeNoiseSuppressor = NoiseSuppressor.create(sessionId)?.apply {
+                    enabled = noiseSuppressionEnabled
+                }
+            }
+        }
+        runCatching {
+            if (AcousticEchoCanceler.isAvailable()) {
+                activeEchoCanceler = AcousticEchoCanceler.create(sessionId)?.apply {
+                    enabled = echoCancellationEnabled
+                }
+            }
+        }
+        runCatching {
+            if (AutomaticGainControl.isAvailable()) {
+                activeAutoGain = AutomaticGainControl.create(sessionId)?.apply {
+                    enabled = autoGainControlEnabled
+                }
+            }
+        }
+    }
+
+    private fun releaseAudioEffects() {
+        runCatching { activeNoiseSuppressor?.release() }
+        activeNoiseSuppressor = null
+        runCatching { activeEchoCanceler?.release() }
+        activeEchoCanceler = null
+        runCatching { activeAutoGain?.release() }
+        activeAutoGain = null
     }
 
     fun setAudioTuning(vadRmsThreshold: Float, bitrateKbps: Int) {
@@ -430,6 +482,7 @@ class VoiceAudioEngine(
                     val opusOut = ByteArray(1275)
                     var hangover = 0
 
+                    attachAudioEffects(recorder.audioSessionId)
                     recorder.startRecording()
                     while (running.get() && !Thread.currentThread().isInterrupted) {
                         val read = recorder.read(monoBuf, 0, FRAME_SAMPLES_PER_CH)
@@ -508,6 +561,7 @@ class VoiceAudioEngine(
             captureAlive.set(false)
             if (!playbackAlive.get()) {
                 running.set(false)
+        releaseAudioEffects()
             }
         }
     }

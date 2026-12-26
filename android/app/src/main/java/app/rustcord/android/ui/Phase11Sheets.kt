@@ -285,6 +285,7 @@ fun EditChannelSheet(
     channel: DiscordChannel,
     onSave: (name: String, topic: String, slowmodeSeconds: Int) -> Unit,
     onDelete: () -> Unit,
+    onUpdateThreadState: (archived: Boolean, locked: Boolean) -> Unit = { _, _ -> },
     onDismiss: () -> Unit
 ) {
     val palette = LocalRustCordPalette.current
@@ -385,6 +386,19 @@ fun EditChannelSheet(
                 Text("Save Changes", color = Color.White, fontWeight = FontWeight.SemiBold)
             }
 
+            if (channel.isThread) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = { onUpdateThreadState(true, false) },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Archive Thread", fontSize = 12.sp) }
+                    OutlinedButton(
+                        onClick = { onUpdateThreadState(true, true) },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Lock & Archive", fontSize = 12.sp) }
+                }
+            }
+            Text("Channel ID: ${channel.id} • Type ${channel.type}", color = palette.textMuted, fontSize = 11.sp)
             if (!isDm) {
                 OutlinedButton(
                     onClick = { showDeleteConfirm = true },

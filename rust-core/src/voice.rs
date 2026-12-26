@@ -19,6 +19,7 @@ use zeroize::Zeroizing;
 
 const MAX_INBOUND_AUDIO_PACKETS: usize = 128;
 const MAX_INBOUND_VIDEO_FRAMES: usize = 90;
+const MAX_VOICE_RESUME_ATTEMPTS: u32 = 5;
 const MAX_RTP_VIDEO_PAYLOAD: usize = 1140;
 
 pub enum VoiceCmd {
@@ -65,7 +66,17 @@ impl VoiceAudioHub {
     pub fn push_inbound_video(&self, ssrc: u32, frame: Vec<u8>) {
         if let Ok(mut q) = self.inbound_video_rx.lock() {
             if q.len() >= MAX_INBOUND_VIDEO_FRAMES {
-                q.pop_front();
+                if is_h264_keyframe(&frame) {
+                    // Drop stale queued frames for this SSRC so decoder jumps cleanly to the new keyframe
+                    q.retain(|(s, _)| *s != ssrc);
+                }
+                while q.len() >= MAX_INBOUND_VIDEO_FRAMES {
+                    if let Some(pos) = q.iter().position(|(_, f)| !is_h264_keyframe(f)) {
+                        q.remove(pos);
+                    } else {
+                        q.pop_front();
+                    }
+                }
             }
             q.push_back((ssrc, frame));
         }
@@ -226,44 +237,6 @@ pub fn spawn_voice_session(
         }
         let url = format!("wss://{}/?v=8", clean_ep);
 
-        let (ws_stream, _) = match tokio::time::timeout(
-            Duration::from_secs(15),
-            tokio_tungstenite::connect_async(&url),
-        )
-        .await
-        {
-            Ok(Ok(pair)) => pair,
-            Ok(Err(e)) => {
-                emit_voice_error(&event_queue, format!("Voice WS error: {}", e));
-                return;
-            }
-            Err(_) => {
-                emit_voice_error(&event_queue, "Voice WS connection timed out");
-                return;
-            }
-        };
-
-        let (mut sink, mut stream) = ws_stream.split();
-
-        let identify = json!({
-            "op": 0,
-            "d": {
-                "server_id": info.guild_id,
-                "user_id": info.user_id,
-                "session_id": info.session_id,
-                "token": info.token,
-                "max_dave_protocol_version": 1
-            }
-        });
-        if let Err(e) = sink.send(WsMessage::Text(identify.to_string())).await {
-            emit_voice_error(&event_queue, format!("Voice Identify send failed: {}", e));
-            return;
-        }
-
-        let mut hb_timer = tokio::time::interval(Duration::from_secs(15));
-        hb_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let mut hb_active = false;
-        let mut waiting_for_ack = false;
         let mut nonce: u64 = 1;
         let mut seq_ack: i64 = -1;
 
@@ -284,7 +257,7 @@ pub fn spawn_voice_session(
         let mut video_active: bool = false;
         let mut ssrc_to_user: HashMap<u32, u64> = HashMap::new();
         let mut video_ssrc_to_user: HashMap<u32, u64> = HashMap::new();
-        let mut video_reasm: HashMap<u32, Vec<u8>> = HashMap::new();
+        let mut video_reasm: HashMap<u32, VideoReasmState> = HashMap::new();
 
         let mut self_mute = info.self_mute;
         let mut self_deaf = info.self_deaf;
@@ -302,14 +275,117 @@ pub fn spawn_voice_session(
         let mut recv_buf = [0u8; MAX_PACKET];
         let mut had_error = false;
         let mut requested_shutdown = false;
+        let mut has_identified = false;
+        let mut resume_attempts: u32 = 0;
+        let mut resume_backoff_secs: u64 = 1;
 
-        loop {
+        'voice_reconnect: loop {
+            let (ws_stream, _) = match tokio::time::timeout(
+                Duration::from_secs(15),
+                tokio_tungstenite::connect_async(&url),
+            )
+            .await
+            {
+                Ok(Ok(pair)) => pair,
+                Ok(Err(e)) => {
+                    if has_identified && resume_attempts < MAX_VOICE_RESUME_ATTEMPTS {
+                        resume_attempts += 1;
+                        let sleep = tokio::time::sleep(Duration::from_secs(resume_backoff_secs));
+                        tokio::pin!(sleep);
+                        loop {
+                            tokio::select! {
+                                _ = &mut sleep => break,
+                                cmd = rx.recv() => {
+                                    if matches!(cmd, None | Some(VoiceCmd::Shutdown)) {
+                                        requested_shutdown = true;
+                                        break 'voice_reconnect;
+                                    }
+                                }
+                            }
+                        }
+                        resume_backoff_secs = (resume_backoff_secs * 2).min(10);
+                        continue 'voice_reconnect;
+                    }
+                    emit_voice_error(&event_queue, format!("Voice WS error: {}", e));
+                    had_error = true;
+                    break 'voice_reconnect;
+                }
+                Err(_) => {
+                    if has_identified && resume_attempts < MAX_VOICE_RESUME_ATTEMPTS {
+                        resume_attempts += 1;
+                        let sleep = tokio::time::sleep(Duration::from_secs(resume_backoff_secs));
+                        tokio::pin!(sleep);
+                        loop {
+                            tokio::select! {
+                                _ = &mut sleep => break,
+                                cmd = rx.recv() => {
+                                    if matches!(cmd, None | Some(VoiceCmd::Shutdown)) {
+                                        requested_shutdown = true;
+                                        break 'voice_reconnect;
+                                    }
+                                }
+                            }
+                        }
+                        resume_backoff_secs = (resume_backoff_secs * 2).min(10);
+                        continue 'voice_reconnect;
+                    }
+                    emit_voice_error(&event_queue, "Voice WS connection timed out");
+                    had_error = true;
+                    break 'voice_reconnect;
+                }
+            };
+
+            let (mut sink, mut stream) = ws_stream.split();
+
+            let auth_msg = if has_identified {
+                json!({
+                    "op": 7,
+                    "d": {
+                        "server_id": info.guild_id,
+                        "session_id": info.session_id,
+                        "token": info.token,
+                        "seq_ack": seq_ack
+                    }
+                })
+            } else {
+                json!({
+                    "op": 0,
+                    "d": {
+                        "server_id": info.guild_id,
+                        "user_id": info.user_id,
+                        "session_id": info.session_id,
+                        "token": info.token,
+                        "max_dave_protocol_version": 1
+                    }
+                })
+            };
+            if let Err(e) = sink.send(WsMessage::Text(auth_msg.to_string())).await {
+                if has_identified && resume_attempts < MAX_VOICE_RESUME_ATTEMPTS {
+                    resume_attempts += 1;
+                    tokio::time::sleep(Duration::from_secs(resume_backoff_secs)).await;
+                    resume_backoff_secs = (resume_backoff_secs * 2).min(10);
+                    continue 'voice_reconnect;
+                }
+                emit_voice_error(&event_queue, format!("Voice auth send failed: {}", e));
+                had_error = true;
+                break 'voice_reconnect;
+            }
+            has_identified = true;
+
+            let mut hb_timer = tokio::time::interval(Duration::from_secs(15));
+            hb_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut hb_active = false;
+            let mut waiting_for_ack = false;
+            let mut should_resume = false;
+            let mut last_disconnect_reason = String::new();
+
+            loop {
             tokio::select! {
                 _ = hb_timer.tick(), if hb_active => {
                     if waiting_for_ack {
                         let _ = sink.send(WsMessage::Close(None)).await;
-                        emit_voice_error(&event_queue, "Voice heartbeat ACK timeout");
-                        had_error = true;
+                        should_resume = true;
+                        last_disconnect_reason = "Voice heartbeat ACK timeout".to_string();
                         break;
                     }
                     nonce = nonce.wrapping_add(1);
@@ -321,8 +397,8 @@ pub fn spawn_voice_session(
                         }
                     });
                     if let Err(e) = sink.send(WsMessage::Text(hb.to_string())).await {
-                        emit_voice_error(&event_queue, format!("Voice heartbeat send failed: {}", e));
-                        had_error = true;
+                        should_resume = true;
+                        last_disconnect_reason = format!("Voice heartbeat send failed: {}", e);
                         break;
                     }
                     waiting_for_ack = true;
@@ -445,19 +521,32 @@ pub fn spawn_voice_session(
                                     } else if rtp.payload_type == H264_PAYLOAD_TYPE {
                                         let my_video_ssrc = my_ssrc.wrapping_add(1);
                                         if rtp.ssrc != my_video_ssrc {
-                                            if let Some(nal) = reassemble_h264_rtp(&mut video_reasm, rtp.ssrc, &rtp.payload) {
+                                            if let Some(full_frame) = reassemble_h264_frame(
+                                                &mut video_reasm,
+                                                rtp.ssrc,
+                                                rtp.sequence,
+                                                rtp.timestamp,
+                                                rtp.marker,
+                                                &rtp.payload,
+                                            ) {
                                                 let uid_opt = video_ssrc_to_user
                                                     .get(&rtp.ssrc)
                                                     .or_else(|| ssrc_to_user.get(&rtp.ssrc))
                                                     .copied();
-                                                let decoded_frame = match uid_opt {
-                                                    Some(uid) if dave.contains(uid) => {
-                                                        dave.decrypt_video(uid, &nal).unwrap_or(nal)
+                                                let decoded_frame = if dave.is_transport_only() {
+                                                    Some(full_frame)
+                                                } else {
+                                                    match uid_opt {
+                                                        Some(uid) if dave.contains(uid) => {
+                                                            dave.decrypt_video(uid, &full_frame)
+                                                        }
+                                                        _ => None,
                                                     }
-                                                    _ => nal,
                                                 };
-                                                rx_packets = rx_packets.wrapping_add(1);
-                                                audio_hub.push_inbound_video(rtp.ssrc, decoded_frame);
+                                                if let Some(clean_frame) = decoded_frame {
+                                                    rx_packets = rx_packets.wrapping_add(1);
+                                                    audio_hub.push_inbound_video(rtp.ssrc, clean_frame);
+                                                }
                                             }
                                         }
                                     }
@@ -555,7 +644,9 @@ pub fn spawn_voice_session(
                                 continue;
                             };
                             let v_ssrc = my_ssrc.wrapping_add(1);
-                            let payload_to_send = dave.encrypt_video_h264(&frame).unwrap_or(frame);
+                            let Ok(payload_to_send) = dave.encrypt_video_h264(&frame) else {
+                                continue;
+                            };
                             let rtp_chunks = packetize_h264_rfc6184(&payload_to_send, MAX_RTP_VIDEO_PAYLOAD);
                             let total = rtp_chunks.len();
                             video_ts = video_ts.wrapping_add(3000);
@@ -576,13 +667,13 @@ pub fn spawn_voice_session(
                     let frame = match msg {
                         Some(Ok(m)) => m,
                         Some(Err(e)) => {
-                            emit_voice_error(&event_queue, format!("Voice WS read error: {}", e));
-                            had_error = true;
+                            should_resume = true;
+                            last_disconnect_reason = format!("Voice WS read error: {}", e);
                             break;
                         }
                         None => {
-                            emit_voice_error(&event_queue, "Voice WS closed unexpectedly");
-                            had_error = true;
+                            should_resume = true;
+                            last_disconnect_reason = "Voice WS closed unexpectedly".to_string();
                             break;
                         }
                     };
@@ -592,7 +683,11 @@ pub fn spawn_voice_session(
                         }
                         WsMessage::Close(close_frame) => {
                             let code = close_frame.as_ref().map(|c| u16::from(c.code)).unwrap_or(1000);
-                            if code != 1000 {
+                            // Only transient close codes (1001, 1005, 1006, 4015) are resumable on Discord Voice.
+                            if matches!(code, 1001 | 1005 | 1006 | 4015) {
+                                should_resume = true;
+                                last_disconnect_reason = format!("Voice WS closed with code {}", code);
+                            } else if code != 1000 {
                                 emit_voice_error(
                                     &event_queue,
                                     format!("Voice WS closed with code {}", code),
@@ -680,6 +775,11 @@ pub fn spawn_voice_session(
                             }
                             let op = v.get("op").and_then(|o| o.as_u64()).unwrap_or(999);
                             match op {
+                                // Op 9: Resumed
+                                9 => {
+                                    resume_attempts = 0;
+                                    resume_backoff_secs = 1;
+                                }
                                 // Op 8: Hello
                                 8 => {
                                     let interval_ms = v
@@ -936,7 +1036,49 @@ pub fn spawn_voice_session(
                         _ => {}
                     }
                 }
+                }
             }
+
+            if requested_shutdown || had_error || !should_resume || transport.is_none() {
+                if !requested_shutdown && !had_error && should_resume && transport.is_none() {
+                    emit_voice_error(&event_queue, last_disconnect_reason);
+                    had_error = true;
+                }
+                break 'voice_reconnect;
+            }
+            if resume_attempts >= MAX_VOICE_RESUME_ATTEMPTS {
+                emit_voice_error(&event_queue, last_disconnect_reason);
+                had_error = true;
+                break 'voice_reconnect;
+            }
+            resume_attempts += 1;
+            let sleep = tokio::time::sleep(Duration::from_secs(resume_backoff_secs));
+            tokio::pin!(sleep);
+            loop {
+                tokio::select! {
+                    _ = &mut sleep => break,
+                    cmd = rx.recv() => {
+                        match cmd {
+                            None | Some(VoiceCmd::Shutdown) => {
+                                requested_shutdown = true;
+                                break 'voice_reconnect;
+                            }
+                            Some(VoiceCmd::SetMuteDeaf { self_mute: m, self_deaf: d }) => {
+                                self_mute = m;
+                                self_deaf = d;
+                                if self_deaf {
+                                    audio_hub.clear_inbound();
+                                }
+                            }
+                            Some(VoiceCmd::SetVideo { active }) => {
+                                video_active = active;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            resume_backoff_secs = (resume_backoff_secs * 2).min(10);
         }
 
         let is_current = audio_hub.active_gen.load(Ordering::SeqCst) == my_gen;
@@ -1075,38 +1217,133 @@ fn packetize_h264_rfc6184(annex_b: &[u8], max_payload: usize) -> Vec<Vec<u8>> {
     out
 }
 
-/// Reassembles RFC 6184 Single NAL and FU-A packets into Annex-B (`00 00 00 01 ...`) NAL frames.
-fn reassemble_h264_rtp(
-    buffers: &mut HashMap<u32, Vec<u8>>,
+#[derive(Default)]
+struct VideoReasmState {
+    last_seq: Option<u16>,
+    current_ts: Option<u32>,
+    fu_buf: Vec<u8>,
+    frame_buf: Vec<u8>,
+    corrupted: bool,
+}
+
+/// Checks whether an Annex-B H.264 access unit contains an IDR (type 5) or SPS (type 7) NAL.
+fn is_h264_keyframe(annex_b: &[u8]) -> bool {
+    let mut i = 0usize;
+    let len = annex_b.len();
+    while i + 3 < len {
+        let sc_len = if i + 4 <= len && annex_b[i..i + 4] == [0, 0, 0, 1] {
+            4
+        } else if annex_b[i..i + 3] == [0, 0, 1] {
+            3
+        } else {
+            0
+        };
+        if sc_len > 0 && i + sc_len < len {
+            let nal_type = annex_b[i + sc_len] & 0x1F;
+            if nal_type == 5 || nal_type == 7 {
+                return true;
+            }
+            i += sc_len + 1;
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+/// Reassembles RFC 6184 Single NAL, STAP-A, and FU-A packets into complete Annex-B
+/// H.264 access units (frames), validating RTP sequence continuity and flushing on the marker bit.
+fn reassemble_h264_frame(
+    buffers: &mut HashMap<u32, VideoReasmState>,
     ssrc: u32,
+    seq: u16,
+    ts: u32,
+    marker: bool,
     payload: &[u8],
 ) -> Option<Vec<u8>> {
     if payload.is_empty() {
         return None;
     }
-    let nal_type = payload[0] & 0x1F;
-    if nal_type >= 1 && nal_type <= 23 {
-        let mut out = Vec::with_capacity(4 + payload.len());
-        out.extend_from_slice(&[0, 0, 0, 1]);
-        out.extend_from_slice(payload);
-        return Some(out);
+    let state = buffers.entry(ssrc).or_default();
+
+    // New RTP timestamp means a new access unit started; discard any incomplete previous frame.
+    if state.current_ts != Some(ts) {
+        state.fu_buf.clear();
+        state.frame_buf.clear();
+        state.corrupted = false;
+        state.current_ts = Some(ts);
     }
-    if nal_type == 28 && payload.len() >= 2 {
-        let fu_indicator = payload[0];
-        let fu_header = payload[1];
-        let start = (fu_header & 0x80) != 0;
-        let end = (fu_header & 0x40) != 0;
-        let orig_nal_hdr = (fu_indicator & 0xE0) | (fu_header & 0x1F);
-        let entry = buffers.entry(ssrc).or_default();
-        if start {
-            entry.clear();
-            entry.extend_from_slice(&[0, 0, 0, 1, orig_nal_hdr]);
+
+    // Detect missing or out-of-order packets within the same frame.
+    if let Some(prev_seq) = state.last_seq {
+        if seq != prev_seq.wrapping_add(1) && (!state.frame_buf.is_empty() || !state.fu_buf.is_empty()) {
+            state.corrupted = true;
+            state.fu_buf.clear();
         }
-        if !entry.is_empty() && entry.len() < 1024 * 1024 {
-            entry.extend_from_slice(&payload[2..]);
+    }
+    state.last_seq = Some(seq);
+
+    let nal_type = payload[0] & 0x1F;
+    const MAX_FRAME_BYTES: usize = 2 * 1024 * 1024;
+
+    if !state.corrupted {
+        if nal_type >= 1 && nal_type <= 23 {
+            state.fu_buf.clear();
+            if state.frame_buf.len() + 4 + payload.len() <= MAX_FRAME_BYTES {
+                state.frame_buf.extend_from_slice(&[0, 0, 0, 1]);
+                state.frame_buf.extend_from_slice(payload);
+            }
+        } else if nal_type == 24 {
+            // STAP-A aggregation packet
+            state.fu_buf.clear();
+            let mut offset = 1usize;
+            while offset + 2 <= payload.len() {
+                let nalu_len = u16::from_be_bytes([payload[offset], payload[offset + 1]]) as usize;
+                offset += 2;
+                if nalu_len == 0 || offset + nalu_len > payload.len() {
+                    break;
+                }
+                if state.frame_buf.len() + 4 + nalu_len <= MAX_FRAME_BYTES {
+                    state.frame_buf.extend_from_slice(&[0, 0, 0, 1]);
+                    state.frame_buf.extend_from_slice(&payload[offset..offset + nalu_len]);
+                }
+                offset += nalu_len;
+            }
+        } else if nal_type == 28 && payload.len() >= 2 {
+            // FU-A fragmented NAL unit
+            let fu_indicator = payload[0];
+            let fu_header = payload[1];
+            let start = (fu_header & 0x80) != 0;
+            let end = (fu_header & 0x40) != 0;
+            let orig_nal_hdr = (fu_indicator & 0xE0) | (fu_header & 0x1F);
+            if start {
+                state.fu_buf.clear();
+                state.fu_buf.extend_from_slice(&[0, 0, 0, 1, orig_nal_hdr]);
+                state.fu_buf.extend_from_slice(&payload[2..]);
+            } else if !state.fu_buf.is_empty() && state.fu_buf.len() + payload.len() <= MAX_FRAME_BYTES {
+                state.fu_buf.extend_from_slice(&payload[2..]);
+            } else {
+                // Mid-fragment without a start packet -> frame is incomplete
+                state.corrupted = true;
+                state.fu_buf.clear();
+            }
+            if end && !state.fu_buf.is_empty() && !state.corrupted {
+                if state.frame_buf.len() + state.fu_buf.len() <= MAX_FRAME_BYTES {
+                    state.frame_buf.extend_from_slice(&state.fu_buf);
+                }
+                state.fu_buf.clear();
+            }
         }
-        if end && !entry.is_empty() {
-            return Some(std::mem::take(entry));
+    }
+
+    if marker {
+        let frame = std::mem::take(&mut state.frame_buf);
+        state.fu_buf.clear();
+        let was_corrupted = state.corrupted;
+        state.corrupted = false;
+        state.current_ts = None;
+        if !was_corrupted && !frame.is_empty() {
+            return Some(frame);
         }
     }
     None

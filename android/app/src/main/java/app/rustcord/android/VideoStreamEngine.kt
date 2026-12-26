@@ -52,7 +52,8 @@ class VideoStreamEngine(
     private val context: Context,
     private val onStats: ((Long) -> Unit)? = null,
     private val onStoppedExternally: (() -> Unit)? = null,
-    private val onError: ((String) -> Unit)? = null
+    private val onError: ((String) -> Unit)? = null,
+    private val onVideoAspectRatio: ((Float) -> Unit)? = null
 ) {
     companion object {
         private const val TAG = "VideoStreamEngine"
@@ -126,9 +127,14 @@ class VideoStreamEngine(
             mediaProjectionCallback = projCb
 
             val metrics = context.resources.displayMetrics
-            val isPortrait = metrics.heightPixels >= metrics.widthPixels
-            val encW = if (isPortrait) (quality.height and 0xFFFE) else (quality.width and 0xFFFE)
-            val encH = if (isPortrait) (quality.width and 0xFFFE) else (quality.height and 0xFFFE)
+            val screenW = metrics.widthPixels.coerceAtLeast(320)
+            val screenH = metrics.heightPixels.coerceAtLeast(320)
+            val isPortrait = screenH >= screenW
+            val maxW = if (isPortrait) quality.height else quality.width
+            val maxH = if (isPortrait) quality.width else quality.height
+            val scale = minOf(maxW.toFloat() / screenW, maxH.toFloat() / screenH, 1f)
+            val encW = ((screenW * scale).toInt() and 0xFFFE).coerceAtLeast(16)
+            val encH = ((screenH * scale).toInt() and 0xFFFE).coerceAtLeast(16)
 
             val surface = startH264Encoder(encW, encH, quality.fps, quality.bitrateBps)
             val vd = projection.createVirtualDisplay(
@@ -200,13 +206,23 @@ class VideoStreamEngine(
             } ?: cm.cameraIdList.firstOrNull() ?: error("No camera found on device")
 
             val chars = cm.getCameraCharacteristics(camId)
+            val sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
             val streamMap = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             val chosen = chooseSupportedCameraSize(streamMap, quality.width, quality.height)
             val encW = chosen.width and 0xFFFE
             val encH = chosen.height and 0xFFFE
-            Log.i(TAG, "Opening camera $camId at supported size ${encW}x${encH}")
+            val metrics = context.resources.displayMetrics
+            val displayIsPortrait = metrics.heightPixels >= metrics.widthPixels
+            val swapForDisplay = displayIsPortrait && (sensorOrientation == 90 || sensorOrientation == 270)
+            val previewAspect = if (swapForDisplay) {
+                encH.toFloat() / encW.toFloat()
+            } else {
+                encW.toFloat() / encH.toFloat()
+            }.coerceIn(0.4f, 3.0f)
+            onVideoAspectRatio?.invoke(previewAspect)
+            Log.i(TAG, "Opening camera $camId at supported size ${encW}x${encH} (sensor=${sensorOrientation}deg, previewAspect=$previewAspect)")
 
-            val encSurface = startH264Encoder(encW, encH, quality.fps, quality.bitrateBps)
+            val encSurface = startH264Encoder(encW, encH, quality.fps, quality.bitrateBps, sensorOrientation)
 
             val ht = HandlerThread("RustCord-Camera2").apply { start() }
             cameraThread = ht
@@ -225,14 +241,25 @@ class VideoStreamEngine(
                 }
 
                 override fun onDisconnected(camera: CameraDevice) {
+                    val wasCameraActive = running.get() && currentMode == "CAMERA"
                     camera.close()
                     if (cameraDevice === camera) cameraDevice = null
+                    if (wasCameraActive) {
+                        stop()
+                        onError?.invoke("Camera was taken by another app.")
+                        onStoppedExternally?.invoke()
+                    }
                 }
 
                 override fun onError(camera: CameraDevice, error: Int) {
+                    val wasCameraActive = running.get() && currentMode == "CAMERA"
                     camera.close()
                     if (cameraDevice === camera) cameraDevice = null
                     onError?.invoke("Camera hardware error ($error).")
+                    if (wasCameraActive) {
+                        stop()
+                        onStoppedExternally?.invoke()
+                    }
                 }
             }, handler)
             true
@@ -311,12 +338,21 @@ class VideoStreamEngine(
         }
     }
 
-    private fun startH264Encoder(width: Int, height: Int, fps: Int, bitrateBps: Int): Surface {
+    private fun startH264Encoder(
+        width: Int,
+        height: Int,
+        fps: Int,
+        bitrateBps: Int,
+        rotationDegrees: Int = 0
+    ): Surface {
         val format = MediaFormat.createVideoFormat(MIME_AVC, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+            if (rotationDegrees != 0) {
+                setInteger(MediaFormat.KEY_ROTATION, rotationDegrees)
+            }
         }
         val codec = MediaCodec.createEncoderByType(MIME_AVC)
         codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
@@ -432,10 +468,22 @@ class RemoteVideoDecoder(
     private val outputSurface: Surface,
     private val width: Int = 1280,
     private val height: Int = 720,
-    private val onFirstFrame: (() -> Unit)? = null
+    private val onFirstFrame: (() -> Unit)? = null,
+    private val onError: ((String) -> Unit)? = null,
+    private val onVideoSizeChanged: ((Int, Int) -> Unit)? = null
 ) {
+    companion object {
+        private const val MAX_RESTARTS = 4
+        private const val SSRC_IDLE_SWITCH_MS = 2_500L
+    }
+
     private val running = AtomicBoolean(false)
     private var worker: Thread? = null
+    @Volatile private var preferredSsrc: Int? = null
+
+    fun setPreferredSsrc(ssrc: Int?) {
+        preferredSsrc = ssrc
+    }
 
     fun start() {
         if (running.getAndSet(true)) return
@@ -454,65 +502,123 @@ class RemoteVideoDecoder(
     }
 
     private fun runDecodeLoop() {
-        var decoder: MediaCodec? = null
         val info = MediaCodec.BufferInfo()
         var announced = false
+        var activeSsrc: Int? = null
+        var lastActiveSsrcAt = 0L
+        var consecutiveErrors = 0
 
-        try {
-            val format = MediaFormat.createVideoFormat("video/avc", width, height)
-            decoder = MediaCodec.createDecoderByType("video/avc").apply {
-                configure(format, outputSurface, null, 0)
-                start()
-            }
-
-            while (running.get() && !Thread.currentThread().isInterrupted) {
-                val packed = RustCordBridge.pollVideoFrames()
-                if (packed.isEmpty()) {
-                    Thread.sleep(16L)
-                    continue
+        while (running.get() && !Thread.currentThread().isInterrupted && outputSurface.isValid) {
+            var decoder: MediaCodec? = null
+            try {
+                val format = MediaFormat.createVideoFormat("video/avc", width, height)
+                decoder = MediaCodec.createDecoderByType("video/avc").apply {
+                    configure(format, outputSurface, null, 0)
+                    runCatching { setVideoScalingMode(MediaCodec.VIDEO_SCALING_MODE_SCALE_TO_FIT) }
+                    start()
                 }
-                val bb = ByteBuffer.wrap(packed).order(ByteOrder.BIG_ENDIAN)
-                while (bb.remaining() >= 8 && running.get()) {
-                    bb.int // ssrc
-                    val len = bb.int
-                    if (len <= 0 || bb.remaining() < len) break
-                    val frame = ByteArray(len)
-                    bb.get(frame)
 
-                    val inIdx = decoder.dequeueInputBuffer(10_000L)
-                    if (inIdx >= 0) {
-                        val inBuf = decoder.getInputBuffer(inIdx)
-                        if (inBuf != null && inBuf.capacity() >= frame.size) {
-                            inBuf.clear()
-                            inBuf.put(frame)
-                            decoder.queueInputBuffer(
-                                inIdx,
-                                0,
-                                frame.size,
-                                System.nanoTime() / 1000L,
-                                0
-                            )
+                while (running.get() && !Thread.currentThread().isInterrupted && outputSurface.isValid) {
+                    val packed = RustCordBridge.pollVideoFrames()
+                    if (packed.isEmpty()) {
+                        Thread.sleep(16L)
+                        continue
+                    }
+                    val bb = ByteBuffer.wrap(packed).order(ByteOrder.BIG_ENDIAN)
+                    val now = System.currentTimeMillis()
+                    while (bb.remaining() >= 8 && running.get()) {
+                        val ssrc = bb.int
+                        val len = bb.int
+                        if (len <= 0 || bb.remaining() < len) break
+                        val frame = ByteArray(len)
+                        bb.get(frame)
+
+                        val desired = preferredSsrc
+                        if (desired != null) {
+                            if (ssrc != desired) continue
+                            if (activeSsrc != desired) {
+                                activeSsrc = desired
+                                runCatching { decoder.flush() }
+                            }
+                        } else {
+                            if (activeSsrc == null) {
+                                activeSsrc = ssrc
+                            } else if (ssrc != activeSsrc) {
+                                if (now - lastActiveSsrcAt > SSRC_IDLE_SWITCH_MS) {
+                                    activeSsrc = ssrc
+                                    runCatching { decoder.flush() }
+                                } else {
+                                    continue
+                                }
+                            }
+                        }
+                        lastActiveSsrcAt = now
+
+                        val inIdx = decoder.dequeueInputBuffer(10_000L)
+                        if (inIdx >= 0) {
+                            val inBuf = decoder.getInputBuffer(inIdx)
+                            if (inBuf != null && inBuf.capacity() >= frame.size) {
+                                inBuf.clear()
+                                inBuf.put(frame)
+                                decoder.queueInputBuffer(
+                                    inIdx,
+                                    0,
+                                    frame.size,
+                                    System.nanoTime() / 1000L,
+                                    0
+                                )
+                            } else {
+                                decoder.queueInputBuffer(inIdx, 0, 0, 0L, 0)
+                            }
+                        }
+
+                        var outIdx = decoder.dequeueOutputBuffer(info, 0L)
+                        while (outIdx >= 0 || outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                            if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                                val outFmt = decoder.outputFormat
+                                val cropW = if (outFmt.containsKey("crop-right") && outFmt.containsKey("crop-left")) {
+                                    outFmt.getInteger("crop-right") - outFmt.getInteger("crop-left") + 1
+                                } else {
+                                    outFmt.getInteger(MediaFormat.KEY_WIDTH)
+                                }
+                                val cropH = if (outFmt.containsKey("crop-bottom") && outFmt.containsKey("crop-top")) {
+                                    outFmt.getInteger("crop-bottom") - outFmt.getInteger("crop-top") + 1
+                                } else {
+                                    outFmt.getInteger(MediaFormat.KEY_HEIGHT)
+                                }
+                                val rot = if (outFmt.containsKey(MediaFormat.KEY_ROTATION)) {
+                                    outFmt.getInteger(MediaFormat.KEY_ROTATION)
+                                } else 0
+                                val effW = if (rot == 90 || rot == 270) cropH else cropW
+                                val effH = if (rot == 90 || rot == 270) cropW else cropH
+                                if (effW > 0 && effH > 0) {
+                                    onVideoSizeChanged?.invoke(effW, effH)
+                                }
+                            } else {
+                                decoder.releaseOutputBuffer(outIdx, true)
+                                consecutiveErrors = 0
+                                if (!announced) {
+                                    announced = true
+                                    onFirstFrame?.invoke()
+                                }
+                            }
+                            outIdx = decoder.dequeueOutputBuffer(info, 0L)
                         }
                     }
-
-                    var outIdx = decoder.dequeueOutputBuffer(info, 0L)
-                    while (outIdx >= 0) {
-                        decoder.releaseOutputBuffer(outIdx, true)
-                        if (!announced) {
-                            announced = true
-                            onFirstFrame?.invoke()
-                        }
-                        outIdx = decoder.dequeueOutputBuffer(info, 0L)
-                    }
                 }
+            } catch (t: Throwable) {
+                if (!running.get() || t is InterruptedException) break
+                consecutiveErrors++
+                Log.w("RemoteVideoDecoder", "Decode error ($consecutiveErrors/$MAX_RESTARTS)", t)
+                if (consecutiveErrors >= MAX_RESTARTS) {
+                    onError?.invoke("Remote video decoder stopped: ${t.message ?: "codec error"}")
+                    break
+                }
+                runCatching { Thread.sleep(350L * consecutiveErrors) }
+            } finally {
+                runCatching { decoder?.stop() }
+                runCatching { decoder?.release() }
             }
-        } catch (t: Throwable) {
-            if (running.get() && t !is InterruptedException) {
-                Log.w("RemoteVideoDecoder", "Decode loop ended", t)
-            }
-        } finally {
-            runCatching { decoder?.stop() }
-            runCatching { decoder?.release() }
         }
     }
 }

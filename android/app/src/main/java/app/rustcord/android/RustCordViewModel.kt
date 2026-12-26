@@ -1,6 +1,9 @@
 package app.rustcord.android
 
 import android.app.Application
+import androidx.compose.runtime.mutableStateMapOf
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import android.content.Intent
 import android.view.Surface
 import android.util.Log
@@ -114,6 +117,7 @@ data class RustCordUiState(
     val voiceScreenShareEnabled: Boolean = false,
     val voiceVideoQuality: VideoQualityPreset = VideoQualityPreset.HD_720P,
     val voiceVideoTxFrames: Long = 0L,
+    val voiceCameraAspectRatio: Float = 3f / 4f,
     val voiceActiveStreamKey: String? = null,
     val voiceParticipants: Map<String, List<VoiceParticipant>> = emptyMap(),
     val showVoiceSheet: Boolean = false,
@@ -169,6 +173,22 @@ data class RustCordUiState(
     val isLoadingAuditLogs: Boolean = false,
     val scheduledMessages: List<ScheduledMessage> = emptyList(),
     val quickSnippets: List<QuickSnippet> = emptyList(),
+    // Phase 12: Voice Audio FX, Soundboard & DM Calls
+    val voiceNoiseSuppression: Boolean = true,
+    val voiceEchoCancellation: Boolean = true,
+    val voiceAutoGainControl: Boolean = true,
+    val guildSoundboardSounds: Map<String, List<DiscordSoundboardSound>> = emptyMap(),
+    val showSoundboardSheet: Boolean = false,
+    val incomingCall: IncomingDmCall? = null,
+    // Phase 13: Role Manager, Scheduled Events & Slash Command Builder
+    val guildScheduledEvents: Map<String, List<DiscordScheduledEvent>> = emptyMap(),
+    val isLoadingEvents: Boolean = false,
+    val showServerEventsSheet: Boolean = false,
+    val showSlashBuilderSheet: Boolean = false,
+    // Phase 14: OS Share, Notifications, Offline Outbox
+    val notificationsEnabled: Boolean = true,
+    val queuedOutboxMessages: List<QueuedOutboxMessage> = emptyList(),
+    val pendingSharedPayload: SharedIncomingPayload? = null,
     val errorMessage: String? = null
 ) {
     val activeChannels: List<DiscordChannel>
@@ -185,8 +205,9 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
     private val videoStreamEngine = VideoStreamEngine(
         context = application,
         onStats = { frames -> _state.update { it.copy(voiceVideoTxFrames = frames) } },
-        onStoppedExternally = { stopScreenShare() },
-        onError = { err -> reportError(err) }
+        onStoppedExternally = { onCaptureStopped() },
+        onError = { err -> reportError(err) },
+        onVideoAspectRatio = { ratio -> _state.update { it.copy(voiceCameraAspectRatio = ratio) } }
     )
     private val _state = MutableStateFlow(
         RustCordUiState(
@@ -228,7 +249,11 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
             favoriteGifs = storage.getFavoriteGifs(),
             friendNicknames = storage.getFriendNicknames(),
             serverFolders = storage.getServerFolders(),
-            quickSnippets = storage.getQuickSnippets()
+            quickSnippets = storage.getQuickSnippets(),
+            voiceNoiseSuppression = storage.isNoiseSuppressionEnabled(),
+            voiceEchoCancellation = storage.isEchoCancellationEnabled(),
+            voiceAutoGainControl = storage.isAutoGainControlEnabled(),
+            notificationsEnabled = storage.isNotificationsEnabled()
         )
     )
     val state: StateFlow<RustCordUiState> = _state.asStateFlow()
@@ -246,8 +271,86 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
     private var channelLoadJob: Job? = null
     private var olderMessagesJob: Job? = null
     private val scheduledJobs = mutableMapOf<String, Job>()
+    val channelDrafts = mutableStateMapOf<String, String>()
+    @Volatile private var isAppInForeground: Boolean = true
+    @Volatile private var dataLoaded: Boolean = false
+    @Volatile private var pendingNotificationTarget: Pair<String, String?>? = null
+    private var retryingOutbox: Boolean = false
     private var lastTypingSentMs: Long = 0L
     private var hasConnectedOnce: Boolean = false
+
+    fun setAppInForeground(inForeground: Boolean) {
+        isAppInForeground = inForeground
+    }
+
+    fun handleNotificationChannelTap(channelId: String, guildId: String? = null) {
+        if (channelId.isBlank()) return
+        if (dataLoaded) {
+            jumpToChannelById(channelId, guildId)
+        } else {
+            pendingNotificationTarget = channelId to guildId
+        }
+    }
+
+    private fun cancelAllScheduledJobs() {
+        scheduledJobs.values.forEach { it.cancel() }
+        scheduledJobs.clear()
+    }
+
+    private fun armScheduledMessageJob(item: ScheduledMessage) {
+        scheduledJobs.remove(item.id)?.cancel()
+        val delayMs = (item.sendAtEpochMs - System.currentTimeMillis()).coerceAtLeast(1_500L)
+        scheduledJobs[item.id] = viewModelScope.launch {
+            delay(delayMs)
+            dispatchScheduledMessage(item)
+        }
+    }
+
+    private fun restorePendingForUser(userId: String): Pair<List<ScheduledMessage>, List<QueuedOutboxMessage>> {
+        val savedScheduled = storage.loadScheduledMessages(userId)
+        val savedOutbox = storage.loadOutboxMessages(userId)
+        val now = System.currentTimeMillis()
+        val (future, overdue) = savedScheduled.partition { it.sendAtEpochMs > now }
+        // Move messages that became overdue while the app was closed to the outbox for manual retry.
+        val missed = overdue.map { item ->
+            QueuedOutboxMessage(
+                id = item.id,
+                channelId = item.channelId,
+                channelName = item.channelName,
+                content = item.content,
+                createdAtMs = item.sendAtEpochMs,
+                replyToId = item.replyToId,
+                replyPing = item.replyPing
+            )
+        }
+        return future to (savedOutbox + missed)
+    }
+
+    private fun updateVoiceService() {
+        val cur = _state.value
+        val ch = cur.activeVoiceChannel ?: return
+        VoiceForegroundService.startOrUpdate(
+            context = getApplication(),
+            channelName = ch.displayName,
+            guildName = cur.activeVoiceGuildName,
+            muted = cur.voiceSelfMute,
+            mediaProjection = cur.voiceScreenShareEnabled,
+            camera = cur.voiceCameraEnabled
+        )
+    }
+
+    private fun onCaptureStopped() {
+        val cur = _state.value
+        if (cur.voiceScreenShareEnabled) {
+            stopScreenShare()
+        } else if (cur.voiceCameraEnabled) {
+            _state.update { it.copy(voiceCameraEnabled = false) }
+            if (cur.activeVoiceChannel != null) {
+                RustCordBridge.setVoiceVideo(cur.voiceSelfMute, cur.voiceSelfDeaf, false)
+            }
+            updateVoiceService()
+        }
+    }
 
     private fun freshUiState(hasSavedToken: Boolean): RustCordUiState = RustCordUiState(
         hasSavedToken = hasSavedToken,
@@ -281,11 +384,30 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         favoriteGifs = storage.getFavoriteGifs(),
         friendNicknames = storage.getFriendNicknames(),
         serverFolders = storage.getServerFolders(),
-        quickSnippets = storage.getQuickSnippets()
+        quickSnippets = storage.getQuickSnippets(),
+        voiceNoiseSuppression = storage.isNoiseSuppressionEnabled(),
+        voiceEchoCancellation = storage.isEchoCancellationEnabled(),
+        voiceAutoGainControl = storage.isAutoGainControlEnabled(),
+        notificationsEnabled = storage.isNotificationsEnabled()
     )
 
     init {
         voiceAudioEngine.setAudioTuning(storage.getVoiceVadThreshold(), storage.getVoiceBitrateKbps())
+        voiceAudioEngine.setAudioEffects(
+            storage.isNoiseSuppressionEnabled(),
+            storage.isEchoCancellationEnabled(),
+            storage.isAutoGainControlEnabled()
+        )
+        viewModelScope.launch {
+            _state.map { Triple(it.currentUser?.id, it.scheduledMessages, it.queuedOutboxMessages) }
+                .distinctUntilChanged()
+                .collect { (uid, scheduled, outbox) ->
+                    if (!uid.isNullOrBlank()) {
+                        storage.saveScheduledMessages(uid, scheduled)
+                        storage.saveOutboxMessages(uid, outbox)
+                    }
+                }
+        }
         VoiceForegroundService.registerCallbacks(
             owner = this,
             onToggleMute = { toggleVoiceMute() },
@@ -314,7 +436,11 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun login(rawToken: String) {
+    fun login(
+        rawToken: String,
+        fallbackToken: String? = null,
+        fallbackLabel: String? = null
+    ) {
         val token = rawToken.trim().removeSurrounding("\"")
         if (token.isBlank()) {
             _state.update { it.copy(errorMessage = "Please enter your Discord token.") }
@@ -327,19 +453,25 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         channelLoadJob = null
         olderMessagesJob?.cancel()
         olderMessagesJob = null
+        cancelAllScheduledJobs()
+        dataLoaded = false
         hasConnectedOnce = false
         lastTypingSentMs = 0L
         voiceAudioEngine.stop()
+        videoStreamEngine.stop()
         VoiceForegroundService.stop(getApplication())
         messageCache.clear()
         userCache.clear()
+        channelDrafts.clear()
         RustCordBridge.disconnect()
 
         viewModelScope.launch {
+            val carryShare = _state.value.pendingSharedPayload
             _state.value = freshUiState(hasSavedToken = storage.loadToken() != null).copy(
                 isConnecting = true,
                 errorMessage = null,
-                connectionStatus = ConnectionStatus.CONNECTING
+                connectionStatus = ConnectionStatus.CONNECTING,
+                pendingSharedPayload = carryShare
             )
             val locale = Locale.getDefault().toLanguageTag().ifBlank { "en-US" }
             val timezone = TimeZone.getDefault().id
@@ -357,6 +489,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                         )
                     )
                     rememberUser(user)
+                    val (restoredScheduled, restoredOutbox) = restorePendingForUser(user.id)
                     val storageWarn = if (!storage.isSecureStorageAvailable) {
                         "Encrypted storage is unavailable on this device; your session will stay in memory until restart."
                     } else null
@@ -368,39 +501,89 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                             currentUser = user,
                             savedAccounts = updatedAccounts,
                             favoriteChannels = storage.loadFavoriteChannels(user.id),
+                            scheduledMessages = restoredScheduled,
+                            queuedOutboxMessages = restoredOutbox,
                             showAccountSwitcher = false,
                             errorMessage = storageWarn
                         )
                     }
+                    restoredScheduled.forEach { armScheduledMessageJob(it) }
                     startGatewayPolling()
                     loadInitialData()
                 }
                 .onFailure { err ->
-                    _state.update {
-                        it.copy(
-                            isConnecting = false,
-                            connectionStatus = ConnectionStatus.DISCONNECTED,
-                            errorMessage = err.message ?: "Login failed"
-                        )
+                    if (!fallbackToken.isNullOrBlank() && fallbackToken != token) {
+                        val reason = err.message ?: "Account switch failed"
+                        RustCordBridge.connect(fallbackToken, locale, timezone)
+                            .onSuccess { prevUser ->
+                                storage.saveToken(fallbackToken)
+                                rememberUser(prevUser)
+                                val (restoredScheduled, restoredOutbox) = restorePendingForUser(prevUser.id)
+                                _state.update {
+                                    it.copy(
+                                        isLoggedIn = true,
+                                        hasSavedToken = storage.isSecureStorageAvailable,
+                                        isConnecting = false,
+                                        currentUser = prevUser,
+                                        favoriteChannels = storage.loadFavoriteChannels(prevUser.id),
+                                        scheduledMessages = restoredScheduled,
+                                        queuedOutboxMessages = restoredOutbox,
+                                        showAccountSwitcher = false,
+                                        errorMessage = "Could not switch${fallbackLabel?.let { lbl -> " to $lbl" }.orEmpty()}: $reason. Restored previous account."
+                                    )
+                                }
+                                restoredScheduled.forEach { armScheduledMessageJob(it) }
+                                startGatewayPolling()
+                                loadInitialData()
+                            }
+                            .onFailure {
+                                _state.update {
+                                    it.copy(
+                                        isConnecting = false,
+                                        connectionStatus = ConnectionStatus.DISCONNECTED,
+                                        errorMessage = reason
+                                    )
+                                }
+                            }
+                    } else {
+                        _state.update {
+                            it.copy(
+                                isConnecting = false,
+                                connectionStatus = ConnectionStatus.DISCONNECTED,
+                                errorMessage = err.message ?: "Login failed"
+                            )
+                        }
                     }
                 }
         }
     }
 
     fun logout() {
+        val prevUserId = _state.value.currentUser?.id
         pollJob?.cancel()
         pollJob = null
         channelLoadJob?.cancel()
         channelLoadJob = null
         olderMessagesJob?.cancel()
         olderMessagesJob = null
+        cancelAllScheduledJobs()
+        dataLoaded = false
+        pendingNotificationTarget = null
         hasConnectedOnce = false
         lastTypingSentMs = 0L
         voiceAudioEngine.stop()
+        videoStreamEngine.stop()
         VoiceForegroundService.stop(getApplication())
         messageCache.clear()
         userCache.clear()
+        channelDrafts.clear()
         RustCordBridge.disconnect()
+        if (!prevUserId.isNullOrBlank()) {
+            storage.removeSavedAccount(prevUserId)
+            storage.clearAccountTransientCaches(prevUserId)
+        } else {
+            storage.clearChannelMessagesCache(null)
+        }
         storage.clearToken()
         _state.value = freshUiState(hasSavedToken = false)
     }
@@ -427,6 +610,14 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                     relationships = rels,
                     errorMessage = guildsRes.exceptionOrNull()?.message ?: dmsRes.exceptionOrNull()?.message
                 )
+            }
+
+            dataLoaded = true
+            val pendingNotif = pendingNotificationTarget
+            if (pendingNotif != null) {
+                pendingNotificationTarget = null
+                jumpToChannelById(pendingNotif.first, pendingNotif.second)
+                return@launch
             }
 
             if (_state.value.selectedChannel == null) {
@@ -554,7 +745,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         }
         channelLoadJob?.cancel()
         olderMessagesJob?.cancel()
-        val cached = messageCache[channel.id]
+        val cached = messageCache[channel.id] ?: storage.loadChannelMessagesCache(curUser?.id, channel.id).takeIf { it.isNotEmpty() }
         _state.update {
             it.copy(
                 selectedChannel = channel,
@@ -568,16 +759,20 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                 typingUsers = emptyMap()
             )
         }
+        val knownBeforeFetch = messageCache[channel.id].orEmpty().mapTo(HashSet()) { it.id }
         channelLoadJob = viewModelScope.launch {
             RustCordBridge.getMessages(channel.id)
                 .onSuccess { msgs ->
                     val existing = messageCache[channel.id].orEmpty()
+                    val deleted = _state.value.deletedMessageIds
                     val byId = LinkedHashMap<String, DiscordMessage>()
-                    existing.forEach { byId[it.id] = it }
+                    // Server history wins; retain only messages arriving mid-fetch or kept by Message Logger.
+                    existing.filter { it.id !in knownBeforeFetch || it.id in deleted }.forEach { byId[it.id] = it }
                     msgs.forEach { byId[it.id] = it }
                     val merged = byId.values.sortedBy { it.id.toLongOrNull() ?: 0L }.takeLast(150)
                     merged.forEach { rememberUser(it.author) }
                     messageCache[channel.id] = merged
+                    storage.saveChannelMessagesCache(_state.value.currentUser?.id, channel.id, merged)
                     _state.update { s ->
                         if (s.selectedChannel?.id == channel.id) {
                             s.copy(messages = merged, isLoadingMessages = false)
@@ -846,7 +1041,14 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         val ch = _state.value.activeVoiceChannel
         if (ch != null) {
             RustCordBridge.updateVoiceState(nextMute, deaf)
-            VoiceForegroundService.startOrUpdate(getApplication(), ch.displayName, _state.value.activeVoiceGuildName, nextMute)
+            VoiceForegroundService.startOrUpdate(
+                context = getApplication(),
+                channelName = ch.displayName,
+                guildName = _state.value.activeVoiceGuildName,
+                muted = nextMute,
+                mediaProjection = _state.value.voiceScreenShareEnabled,
+                camera = _state.value.voiceCameraEnabled
+            )
         }
     }
 
@@ -858,7 +1060,14 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         val ch = _state.value.activeVoiceChannel
         if (ch != null) {
             RustCordBridge.updateVoiceState(nextMute, nextDeaf)
-            VoiceForegroundService.startOrUpdate(getApplication(), ch.displayName, _state.value.activeVoiceGuildName, nextMute)
+            VoiceForegroundService.startOrUpdate(
+                context = getApplication(),
+                channelName = ch.displayName,
+                guildName = _state.value.activeVoiceGuildName,
+                muted = nextMute,
+                mediaProjection = _state.value.voiceScreenShareEnabled,
+                camera = _state.value.voiceCameraEnabled
+            )
         }
     }
 
@@ -1155,8 +1364,29 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                         }
                     }
             }
-        } else if (!fallbackToFirstText) {
-            _state.update { it.copy(errorMessage = "Could not locate that channel.") }
+        } else {
+            val unloadedGuilds = cur.guilds.filter { !cur.guildChannels.containsKey(it.id) }
+            if (unloadedGuilds.isNotEmpty()) {
+                viewModelScope.launch {
+                    for (g in unloadedGuilds) {
+                        val fetched = RustCordBridge.getGuildChannels(g.id).getOrNull() ?: continue
+                        _state.update { s ->
+                            s.copy(guildChannels = s.guildChannels + (g.id to fetched))
+                        }
+                        val exact = fetched.firstOrNull { it.id == channelId }
+                        if (exact != null) {
+                            _state.update { it.copy(selectedGuildId = g.id) }
+                            selectChannel(exact)
+                            return@launch
+                        }
+                    }
+                    if (!fallbackToFirstText) {
+                        _state.update { it.copy(errorMessage = "Could not locate that channel.") }
+                    }
+                }
+            } else if (!fallbackToFirstText) {
+                _state.update { it.copy(errorMessage = "Could not locate that channel.") }
+            }
         }
     }
 
@@ -1289,8 +1519,9 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
             _state.update { it.copy(showAccountSwitcher = false) }
             return
         }
+        val prevToken = storage.loadToken()
         _state.update { it.copy(showAccountSwitcher = false) }
-        login(account.token)
+        login(account.token, fallbackToken = prevToken, fallbackLabel = account.displayName)
     }
 
     fun removeSavedAccount(userId: String) {
@@ -1479,7 +1710,33 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                     onSent(targetChannelId)
                 }
                 .onFailure { err ->
-                    _state.update { it.copy(isSending = false, errorMessage = err.message) }
+                    val isOffline = err.message?.let {
+                        it.contains("dns", true) || it.contains("connect", true) || it.contains("timeout", true) || it.contains("network", true)
+                    } == true
+                    if (isOffline && editing == null && processed.isNotBlank()) {
+                        val qItem = QueuedOutboxMessage(
+                            id = "out_${System.currentTimeMillis()}",
+                            channelId = targetChannelId,
+                            channelName = ch.displayName,
+                            content = processed,
+                            createdAtMs = System.currentTimeMillis(),
+                            replyToId = replying?.id,
+                            replyPing = s.replyPing
+                        )
+                        var updatedOutbox: List<QueuedOutboxMessage> = emptyList()
+                        _state.update { cur ->
+                            updatedOutbox = cur.queuedOutboxMessages + qItem
+                            cur.copy(
+                                isSending = false,
+                                replyingTo = if (cur.selectedChannel?.id == targetChannelId) null else cur.replyingTo,
+                                queuedOutboxMessages = updatedOutbox
+                            )
+                        }
+                        storage.saveOutboxMessages(_state.value.currentUser?.id, updatedOutbox)
+                        showToast("Offline — queued message in outbox")
+                    } else {
+                        _state.update { it.copy(isSending = false, errorMessage = err.message) }
+                    }
                 }
         }
     }
@@ -1679,9 +1936,10 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
     ) {
         val ch = _state.value.selectedChannel ?: return
         val replyId = _state.value.replyingTo?.id
+        val replyPing = _state.value.replyPing
         _state.update { it.copy(isSending = true, replyingTo = null) }
         viewModelScope.launch {
-            RustCordBridge.sendVoiceMessage(ch.id, oggBytes, durationSecs, waveformBase64, replyId)
+            RustCordBridge.sendVoiceMessage(ch.id, oggBytes, durationSecs, waveformBase64, replyId, replyPing)
                 .onSuccess { msg ->
                     _state.update { cur ->
                         val nextMsgs = if (cur.selectedChannel?.id == ch.id && cur.messages.none { it.id == msg.id }) {
@@ -2023,11 +2281,14 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
 
     fun updateMyProfile(globalName: String, bio: String, pronouns: String, onDone: (Result<Unit>) -> Unit = {}) {
         viewModelScope.launch {
-            val res = RustCordBridge.updateMyProfile(globalName, bio, pronouns)
+            val currentName = _state.value.currentUser?.let { it.globalName ?: it.username }.orEmpty().trim()
+            val trimmedNew = globalName.trim()
+            val nameToSend = if (trimmedNew.isNotEmpty() && trimmedNew != currentName) trimmedNew else ""
+            val res = RustCordBridge.updateMyProfile(nameToSend, bio, pronouns)
             res.onSuccess {
-                if (globalName.isNotBlank()) {
+                if (nameToSend.isNotBlank()) {
                     _state.update { cur ->
-                        cur.copy(currentUser = cur.currentUser?.copy(globalName = globalName.trim()))
+                        cur.copy(currentUser = cur.currentUser?.copy(globalName = nameToSend))
                     }
                 }
                 showToast("Profile updated!")
@@ -2299,19 +2560,24 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
             content = trimmed,
             sendAtEpochMs = sendAt
         )
+        var nextSched: List<ScheduledMessage> = emptyList()
         _state.update { s ->
-            s.copy(scheduledMessages = s.scheduledMessages + item, showScheduleMessageSheet = false)
+            nextSched = s.scheduledMessages + item
+            s.copy(scheduledMessages = nextSched, showScheduleMessageSheet = false)
         }
-        scheduledJobs[id] = viewModelScope.launch {
-            delay(mins * 60_000L)
-            dispatchScheduledMessage(item)
-        }
+        storage.saveScheduledMessages(_state.value.currentUser?.id, nextSched)
+        armScheduledMessageJob(item)
         showToast("Scheduled for ${mins}m from now")
     }
 
     fun cancelScheduledMessage(id: String) {
         scheduledJobs.remove(id)?.cancel()
-        _state.update { s -> s.copy(scheduledMessages = s.scheduledMessages.filterNot { it.id == id }) }
+        var nextSched: List<ScheduledMessage> = emptyList()
+        _state.update { s ->
+            nextSched = s.scheduledMessages.filterNot { it.id == id }
+            s.copy(scheduledMessages = nextSched)
+        }
+        storage.saveScheduledMessages(_state.value.currentUser?.id, nextSched)
         showToast("Scheduled message canceled")
     }
 
@@ -2325,8 +2591,13 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
 
     private suspend fun dispatchScheduledMessage(item: ScheduledMessage) {
         scheduledJobs.remove(item.id)
-        _state.update { s -> s.copy(scheduledMessages = s.scheduledMessages.filterNot { it.id == item.id }) }
-        RustCordBridge.sendMessage(item.channelId, item.content, "", true)
+        var nextSched: List<ScheduledMessage> = emptyList()
+        _state.update { s ->
+            nextSched = s.scheduledMessages.filterNot { it.id == item.id }
+            s.copy(scheduledMessages = nextSched)
+        }
+        storage.saveScheduledMessages(_state.value.currentUser?.id, nextSched)
+        RustCordBridge.sendMessage(item.channelId, item.content, item.replyToId.orEmpty(), item.replyPing)
             .onSuccess { msg ->
                 _state.update { s ->
                     if (s.selectedChannel?.id == item.channelId) {
@@ -2337,7 +2608,24 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                 }
                 showToast("Sent scheduled message to #${item.channelName}")
             }
-            .onFailure { err -> reportError("Scheduled send failed: ${err.message}") }
+            .onFailure { err ->
+                val rescued = QueuedOutboxMessage(
+                    id = "out_${System.currentTimeMillis()}",
+                    channelId = item.channelId,
+                    channelName = item.channelName,
+                    content = item.content,
+                    createdAtMs = System.currentTimeMillis(),
+                    replyToId = item.replyToId,
+                    replyPing = item.replyPing
+                )
+                var nextOutbox: List<QueuedOutboxMessage> = emptyList()
+                _state.update { s ->
+                    nextOutbox = s.queuedOutboxMessages + rescued
+                    s.copy(queuedOutboxMessages = nextOutbox)
+                }
+                storage.saveOutboxMessages(_state.value.currentUser?.id, nextOutbox)
+                reportError("Scheduled send failed (saved to outbox): ${err.message}")
+            }
     }
 
     fun openQuickSnippetsSheet() { _state.update { it.copy(showQuickSnippetsSheet = true) } }
@@ -2357,6 +2645,247 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         val next = _state.value.quickSnippets.filterNot { it.id == id }
         storage.saveQuickSnippets(next)
         _state.update { it.copy(quickSnippets = next) }
+    }
+
+    // ==================== Phase 12: Voice Audio FX, Soundboard & DM Calls ====================
+
+    fun setVoiceNoiseSuppression(enabled: Boolean) {
+        storage.setNoiseSuppressionEnabled(enabled)
+        _state.update { it.copy(voiceNoiseSuppression = enabled) }
+        voiceAudioEngine.setAudioEffects(enabled, _state.value.voiceEchoCancellation, _state.value.voiceAutoGainControl)
+    }
+
+    fun setVoiceEchoCancellation(enabled: Boolean) {
+        storage.setEchoCancellationEnabled(enabled)
+        _state.update { it.copy(voiceEchoCancellation = enabled) }
+        voiceAudioEngine.setAudioEffects(_state.value.voiceNoiseSuppression, enabled, _state.value.voiceAutoGainControl)
+    }
+
+    fun setVoiceAutoGainControl(enabled: Boolean) {
+        storage.setAutoGainControlEnabled(enabled)
+        _state.update { it.copy(voiceAutoGainControl = enabled) }
+        voiceAudioEngine.setAudioEffects(_state.value.voiceNoiseSuppression, _state.value.voiceEchoCancellation, enabled)
+    }
+
+    fun openSoundboardSheet() {
+        val gid = _state.value.activeVoiceChannel?.guildId ?: _state.value.selectedGuildId
+        if (gid != null && !_state.value.guildSoundboardSounds.containsKey(gid)) {
+            viewModelScope.launch {
+                RustCordBridge.getGuildSoundboardSounds(gid).onSuccess { sounds ->
+                    _state.update { s -> s.copy(guildSoundboardSounds = s.guildSoundboardSounds + (gid to sounds)) }
+                }
+            }
+        }
+        _state.update { it.copy(showSoundboardSheet = true) }
+    }
+
+    fun closeSoundboardSheet() { _state.update { it.copy(showSoundboardSheet = false) } }
+
+    fun playSoundboardSound(sound: DiscordSoundboardSound) {
+        val voiceCh = _state.value.activeVoiceChannel ?: run {
+            reportError("Join a voice channel first to play soundboard sounds.")
+            return
+        }
+        viewModelScope.launch {
+            RustCordBridge.sendSoundboardSound(voiceCh.id, sound.soundId, sound.guildId)
+                .onSuccess { showToast("Played ${sound.name}") }
+                .onFailure { err -> reportError("Soundboard failed: ${err.message}") }
+        }
+    }
+
+    fun startDmCall(channel: DiscordChannel) {
+        joinVoiceChannel(channel)
+        viewModelScope.launch {
+            RustCordBridge.ringDmCall(channel.id)
+                .onSuccess { showToast("Ringing ${channel.displayName}…") }
+                .onFailure { /* Joining voice still works even if ring fails */ }
+        }
+    }
+
+    fun acceptIncomingCall() {
+        val call = _state.value.incomingCall ?: return
+        _state.update { it.copy(incomingCall = null) }
+        val dm = _state.value.dmChannels.firstOrNull { it.id == call.channelId }
+            ?: DiscordChannel(id = call.channelId, type = 1, name = call.callerName)
+        joinVoiceChannel(dm)
+    }
+
+    fun declineIncomingCall() {
+        val call = _state.value.incomingCall ?: return
+        _state.update { it.copy(incomingCall = null) }
+        viewModelScope.launch {
+            RustCordBridge.stopRingingDmCall(call.channelId)
+        }
+    }
+
+    // ==================== Phase 13: Role Manager, Scheduled Events, Threads & Slash Builder ====================
+
+    fun createGuildRole(guildId: String, name: String, color: Int) {
+        val trimmed = name.trim()
+        if (trimmed.isBlank()) return
+        viewModelScope.launch {
+            RustCordBridge.createGuildRole(guildId, trimmed, color)
+                .onSuccess { role ->
+                    _state.update { s ->
+                        val next = (listOf(role) + s.guildRoles[guildId].orEmpty()).distinctBy { it.id }
+                        s.copy(guildRoles = s.guildRoles + (guildId to next))
+                    }
+                    showToast("Created role @${role.name}")
+                }
+                .onFailure { err -> reportError("Create role failed: ${err.message}") }
+        }
+    }
+
+    fun deleteGuildRole(guildId: String, roleId: String) {
+        viewModelScope.launch {
+            RustCordBridge.deleteGuildRole(guildId, roleId)
+                .onSuccess {
+                    _state.update { s ->
+                        val next = s.guildRoles[guildId].orEmpty().filterNot { it.id == roleId }
+                        s.copy(guildRoles = s.guildRoles + (guildId to next))
+                    }
+                    showToast("Role deleted")
+                }
+                .onFailure { err -> reportError("Delete role failed: ${err.message}") }
+        }
+    }
+
+    fun toggleMemberRole(guildId: String, userId: String, roleId: String, currentlyAssigned: Boolean) {
+        viewModelScope.launch {
+            val res = if (currentlyAssigned) {
+                RustCordBridge.removeMemberRole(guildId, userId, roleId)
+            } else {
+                RustCordBridge.addMemberRole(guildId, userId, roleId)
+            }
+            res.onSuccess {
+                _state.update { s ->
+                    val guildMap = s.memberRoleIds[guildId].orEmpty().toMutableMap()
+                    val cur = guildMap[userId].orEmpty().toMutableSet()
+                    if (currentlyAssigned) cur.remove(roleId) else cur.add(roleId)
+                    guildMap[userId] = cur.toList()
+                    val nextProfile = s.inspectedProfile?.let { prof ->
+                        if (prof.user.id == userId) {
+                            val pSet = prof.guildRoleIds.toMutableSet()
+                            if (currentlyAssigned) pSet.remove(roleId) else pSet.add(roleId)
+                            prof.copy(guildRoleIds = pSet.toList())
+                        } else prof
+                    }
+                    s.copy(
+                        memberRoleIds = s.memberRoleIds + (guildId to guildMap),
+                        inspectedProfile = nextProfile
+                    )
+                }
+                showToast(if (currentlyAssigned) "Role removed" else "Role assigned")
+            }.onFailure { err ->
+                reportError("Role update failed: ${err.message}")
+            }
+        }
+    }
+
+    fun openServerEventsSheet() {
+        val gid = _state.value.selectedGuildId ?: return
+        _state.update { it.copy(showServerEventsSheet = true, isLoadingEvents = true) }
+        viewModelScope.launch {
+            RustCordBridge.getGuildScheduledEvents(gid)
+                .onSuccess { events ->
+                    _state.update { s ->
+                        s.copy(
+                            guildScheduledEvents = s.guildScheduledEvents + (gid to events),
+                            isLoadingEvents = false
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(isLoadingEvents = false) }
+                    reportError("Could not load server events: ${err.message}")
+                }
+        }
+    }
+
+    fun closeServerEventsSheet() { _state.update { it.copy(showServerEventsSheet = false) } }
+
+    fun updateThreadState(channelId: String, archived: Boolean, locked: Boolean) {
+        viewModelScope.launch {
+            RustCordBridge.updateThreadState(channelId, archived, locked)
+                .onSuccess {
+                    showToast(
+                        when {
+                            archived && locked -> "Thread archived & locked"
+                            archived -> "Thread archived"
+                            locked -> "Thread locked"
+                            else -> "Thread reopened"
+                        }
+                    )
+                }
+                .onFailure { err -> reportError("Thread update failed: ${err.message}") }
+        }
+    }
+
+    fun openSlashBuilderSheet() { _state.update { it.copy(showSlashBuilderSheet = true) } }
+    fun closeSlashBuilderSheet() { _state.update { it.copy(showSlashBuilderSheet = false) } }
+
+    // ==================== Phase 14: OS Share, Notifications, Offline Outbox & Chat Exporter ====================
+
+    fun setNotificationsEnabled(enabled: Boolean) {
+        storage.setNotificationsEnabled(enabled)
+        _state.update { it.copy(notificationsEnabled = enabled) }
+    }
+
+    fun handleIncomingShare(payload: SharedIncomingPayload) {
+        _state.update { it.copy(pendingSharedPayload = payload) }
+    }
+
+    fun consumeSharedPayload() {
+        _state.update { it.copy(pendingSharedPayload = null) }
+    }
+
+    fun retryOutboxMessages() {
+        val owner = _state.value.currentUser?.id ?: return
+        val queued = _state.value.queuedOutboxMessages
+        if (queued.isEmpty() || retryingOutbox) return
+        retryingOutbox = true
+        viewModelScope.launch {
+            var sent = 0
+            try {
+                for (item in queued) {
+                    if (_state.value.currentUser?.id != owner) break
+                    if (_state.value.queuedOutboxMessages.none { it.id == item.id }) continue
+                    val res = RustCordBridge.sendMessage(
+                        item.channelId,
+                        item.content,
+                        item.replyToId.orEmpty(),
+                        item.replyPing
+                    )
+                    if (res.isSuccess) {
+                        if (_state.value.currentUser?.id != owner) break
+                        sent++
+                        _state.update { cur ->
+                            cur.copy(queuedOutboxMessages = cur.queuedOutboxMessages.filterNot { it.id == item.id })
+                        }
+                    }
+                }
+                if (sent > 0) showToast("Flushed $sent queued message${if (sent == 1) "" else "s"}")
+            } finally {
+                retryingOutbox = false
+            }
+        }
+    }
+
+    fun clearOutboxMessages() {
+        _state.update { it.copy(queuedOutboxMessages = emptyList()) }
+        storage.saveOutboxMessages(_state.value.currentUser?.id, emptyList())
+    }
+
+    fun exportCurrentChannelTranscript(): String {
+        val s = _state.value
+        val chName = s.selectedChannel?.displayName ?: "channel"
+        val sb = StringBuilder()
+        sb.appendLine("=== RustCord Export: #$chName (${s.messages.size} messages) ===")
+        s.messages.forEach { m ->
+            val ts = m.timestamp.take(19).replace("T", " ")
+            sb.appendLine("[$ts] ${m.author.displayName}: ${m.content.ifBlank { "[Attachment]" }}")
+        }
+        return sb.toString()
     }
 
     fun exportSettingsJson(): String {
@@ -2555,6 +3084,27 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                 ) {
                     SoundEffects.playNotification(getApplication())
                 }
+                if (msg.author.id != myId &&
+                    curState.notificationsEnabled &&
+                    !curState.streamerMode &&
+                    curState.presenceStatus != "dnd" &&
+                    (isDm || mentionsMe) &&
+                    (!isAppInForeground || curState.selectedChannel?.id != msg.channelId)
+                ) {
+                    val chLabel = curState.dmChannels.firstOrNull { it.id == msg.channelId }?.displayName
+                        ?: curState.guildChannels.values.flatten().firstOrNull { it.id == msg.channelId }?.displayName
+                        ?: msg.author.displayName
+                    val notifGuildId = payload.optString("guild_id").takeIf { it.isNotBlank() }
+                        ?: curState.guildChannels.entries
+                            .firstOrNull { (_, list) -> list.any { it.id == msg.channelId } }?.key
+                    NotificationHelper.showMessageNotification(
+                        context = getApplication(),
+                        channelId = msg.channelId,
+                        title = if (isDm) msg.author.displayName else "${msg.author.displayName} in #$chLabel",
+                        body = msg.content,
+                        guildId = if (isDm) null else notifGuildId
+                    )
+                }
                 val msgGuildId = payload.optString("guild_id").takeIf { it.isNotBlank() } ?: curState.selectedGuildId
                 if (msgGuildId != null && msg.memberRoleIds.isNotEmpty()) {
                     _state.update { cur ->
@@ -2650,6 +3200,115 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
             }
+            "MESSAGE_DELETE_BULK" -> {
+                val cid = payload.optString("channel_id")
+                val idsArr = payload.optJSONArray("ids")
+                val idSet = buildSet {
+                    if (idsArr != null) {
+                        for (i in 0 until idsArr.length()) {
+                            idsArr.optString(i)?.takeIf { it.isNotBlank() }?.let { add(it) }
+                        }
+                    }
+                }
+                if (cid.isNotBlank() && idSet.isNotEmpty()) {
+                    if (RencordRegistry.MESSAGE_LOGGER in _state.value.enabledPlugins) {
+                        _state.update { cur ->
+                            cur.copy(deletedMessageIds = cur.deletedMessageIds + idSet)
+                        }
+                    } else {
+                        messageCache[cid]?.let { existing ->
+                            messageCache[cid] = existing.filterNot { it.id in idSet }
+                        }
+                        if (_state.value.selectedChannel?.id == cid) {
+                            _state.update { cur ->
+                                cur.copy(messages = cur.messages.filterNot { it.id in idSet })
+                            }
+                        }
+                    }
+                }
+            }
+            "CHANNEL_CREATE", "CHANNEL_UPDATE" -> {
+                val ch = DiscordParsers.parseChannel(payload)
+                if (ch.id.isNotBlank()) {
+                    _state.update { cur ->
+                        if (ch.type == 1 || ch.type == 3) {
+                            val updatedDms = (listOf(ch) + cur.dmChannels.filterNot { it.id == ch.id })
+                            cur.copy(
+                                dmChannels = updatedDms,
+                                selectedChannel = if (cur.selectedChannel?.id == ch.id) ch else cur.selectedChannel
+                            )
+                        } else if (!ch.guildId.isNullOrBlank()) {
+                            val gid = ch.guildId
+                            val existingList = cur.guildChannels[gid]
+                            val nextMap = if (existingList != null) {
+                                val updated = (existingList.filterNot { it.id == ch.id } + ch).sortedBy { it.position }
+                                cur.guildChannels + (gid to updated)
+                            } else {
+                                cur.guildChannels
+                            }
+                            cur.copy(
+                                guildChannels = nextMap,
+                                selectedChannel = if (cur.selectedChannel?.id == ch.id) ch else cur.selectedChannel
+                            )
+                        } else {
+                            cur
+                        }
+                    }
+                }
+            }
+            "CHANNEL_DELETE" -> {
+                val cid = payload.optString("id")
+                val gid = payload.optString("guild_id").takeIf { it.isNotBlank() }
+                if (cid.isNotBlank()) {
+                    messageCache.remove(cid)
+                    _state.update { cur ->
+                        val nextDms = cur.dmChannels.filterNot { it.id == cid }
+                        val nextMap = if (gid != null && cur.guildChannels.containsKey(gid)) {
+                            cur.guildChannels + (gid to cur.guildChannels[gid].orEmpty().filterNot { it.id == cid })
+                        } else {
+                            cur.guildChannels.mapValues { (_, list) -> list.filterNot { it.id == cid } }
+                        }
+                        cur.copy(
+                            dmChannels = nextDms,
+                            guildChannels = nextMap,
+                            selectedChannel = if (cur.selectedChannel?.id == cid) null else cur.selectedChannel,
+                            messages = if (cur.selectedChannel?.id == cid) emptyList() else cur.messages
+                        )
+                    }
+                }
+            }
+            "GUILD_CREATE", "GUILD_UPDATE" -> {
+                val gid = payload.optString("id")
+                val gname = payload.optString("name")
+                val gicon = payload.optString("icon").takeIf { it.isNotBlank() && !payload.isNull("icon") }
+                if (gid.isNotBlank() && gname.isNotBlank()) {
+                    val gObj = DiscordGuild(id = gid, name = gname, icon = gicon)
+                    _state.update { cur ->
+                        val exists = cur.guilds.any { it.id == gid }
+                        val nextGuilds = if (exists) {
+                            cur.guilds.map { if (it.id == gid) gObj else it }
+                        } else {
+                            cur.guilds + gObj
+                        }
+                        cur.copy(guilds = nextGuilds)
+                    }
+                }
+            }
+            "GUILD_DELETE" -> {
+                val gid = payload.optString("id")
+                if (gid.isNotBlank()) {
+                    _state.update { cur ->
+                        val wasSelected = cur.selectedGuildId == gid
+                        cur.copy(
+                            guilds = cur.guilds.filterNot { it.id == gid },
+                            guildChannels = cur.guildChannels - gid,
+                            selectedGuildId = if (wasSelected) null else cur.selectedGuildId,
+                            selectedChannel = if (wasSelected) null else cur.selectedChannel,
+                            messages = if (wasSelected) emptyList() else cur.messages
+                        )
+                    }
+                }
+            }
             "EVENTS_DROPPED" -> {
                 _state.value.selectedChannel?.let { openCh ->
                     refetchChannelSilently(openCh.id)
@@ -2671,18 +3330,63 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                     }
                     voiceAudioEngine.start(cur.voiceSelfMute, cur.voiceSelfDeaf)
                     cur.activeVoiceChannel?.let { ch ->
-                        VoiceForegroundService.startOrUpdate(getApplication(), ch.displayName, cur.activeVoiceGuildName, cur.voiceSelfMute)
+                        VoiceForegroundService.startOrUpdate(
+                            context = getApplication(),
+                            channelName = ch.displayName,
+                            guildName = cur.activeVoiceGuildName,
+                            muted = cur.voiceSelfMute,
+                            mediaProjection = cur.voiceScreenShareEnabled,
+                            camera = cur.voiceCameraEnabled
+                        )
                     }
                 } else if (st == VoiceStatus.DISCONNECTED || st == VoiceStatus.ERROR) {
                     voiceAudioEngine.stop()
+                    videoStreamEngine.stop()
                     VoiceForegroundService.stop(getApplication())
                 }
                 _state.update {
+                    val dropped = st == VoiceStatus.DISCONNECTED || st == VoiceStatus.ERROR
                     it.copy(
                         voiceStatus = st,
                         voiceDaveE2ee = if (st == VoiceStatus.CONNECTED) isE2ee else false,
+                        voiceCameraEnabled = if (dropped) false else it.voiceCameraEnabled,
+                        voiceScreenShareEnabled = if (dropped) false else it.voiceScreenShareEnabled,
+                        voiceActiveStreamKey = if (dropped) null else it.voiceActiveStreamKey,
                         errorMessage = if (st == VoiceStatus.ERROR) payload.optString("reason", "Voice connection failed") else it.errorMessage
                     )
+                }
+            }
+            "CALL_CREATE" -> {
+                val cid = payload.optString("channel_id")
+                val ringing = payload.optJSONArray("ringing")
+                val myId = _state.value.currentUser?.id
+                var isRingingMe = false
+                if (ringing != null && myId != null) {
+                    for (i in 0 until ringing.length()) {
+                        if (ringing.optString(i) == myId) {
+                            isRingingMe = true
+                            break
+                        }
+                    }
+                }
+                if (cid.isNotBlank() && isRingingMe && _state.value.activeVoiceChannel?.id != cid) {
+                    val dm = _state.value.dmChannels.firstOrNull { it.id == cid }
+                    val caller = dm?.recipients?.firstOrNull()
+                    _state.update { s ->
+                        s.copy(
+                            incomingCall = IncomingDmCall(
+                                channelId = cid,
+                                callerName = dm?.displayName ?: caller?.displayName ?: "Direct Call",
+                                callerAvatarUrl = caller?.avatarUrl
+                            )
+                        )
+                    }
+                }
+            }
+            "CALL_DELETE" -> {
+                val cid = payload.optString("channel_id")
+                if (cid.isNotBlank() && _state.value.incomingCall?.channelId == cid) {
+                    _state.update { it.copy(incomingCall = null) }
                 }
             }
             "VOICE_STATE_UPDATE" -> {

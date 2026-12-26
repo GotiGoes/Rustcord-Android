@@ -447,17 +447,37 @@ object DiscordParsers {
             )
         }
 
+    fun parseRole(o: JSONObject): DiscordRole = DiscordRole(
+        id = o.optString("id"),
+        name = o.optString("name", "Role"),
+        color = o.optInt("color", 0),
+        position = o.optInt("position", 0)
+    )
+
     fun parseRoles(arr: JSONArray): List<DiscordRole> =
         (0 until arr.length()).mapNotNull { idx ->
             val o = arr.optJSONObject(idx) ?: return@mapNotNull null
-            val id = o.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            DiscordRole(
-                id = id,
-                name = o.optString("name", "Role"),
-                color = o.optInt("color", 0),
-                position = o.optInt("position", 0)
-            )
+            if (o.optString("id").isBlank()) return@mapNotNull null
+            parseRole(o)
         }.sortedByDescending { it.position }
+
+    fun parseScheduledEvents(arr: JSONArray): List<DiscordScheduledEvent> =
+        (0 until arr.length()).mapNotNull { idx ->
+            val o = arr.optJSONObject(idx) ?: return@mapNotNull null
+            val id = o.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val meta = o.optJSONObject("entity_metadata")
+            DiscordScheduledEvent(
+                id = id,
+                guildId = o.optString("guild_id"),
+                name = o.optString("name", "Event"),
+                description = o.optStr("description"),
+                startTime = o.optString("scheduled_start_time"),
+                location = meta?.optStr("location"),
+                userCount = o.optInt("user_count", 0),
+                entityType = o.optInt("entity_type", 2),
+                status = o.optInt("status", 1)
+            )
+        }
 
     fun parseUserProfile(o: JSONObject): DiscordUserProfile {
         val userObj = o.optJSONObject("user") ?: o
@@ -632,6 +652,22 @@ object DiscordParsers {
                 actorName = uid?.let { usersMap[it] },
                 targetId = e.optStr("target_id"),
                 reason = e.optStr("reason")
+            )
+        }
+    }
+
+    fun parseSoundboardSounds(o: JSONObject): List<DiscordSoundboardSound> {
+        val arr = o.optJSONArray("items") ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val item = arr.optJSONObject(i) ?: return@mapNotNull null
+            val sid = item.optString("sound_id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            DiscordSoundboardSound(
+                soundId = sid,
+                name = item.optString("name", "Sound"),
+                volume = item.optDouble("volume", 1.0).toFloat(),
+                emojiName = item.optStr("emoji_name"),
+                emojiId = item.optStr("emoji_id"),
+                guildId = item.optStr("guild_id")
             )
         }
     }
@@ -834,11 +870,67 @@ data class ScheduledMessage(
     val channelId: String,
     val channelName: String,
     val content: String,
-    val sendAtEpochMs: Long
+    val sendAtEpochMs: Long,
+    val replyToId: String? = null,
+    val replyPing: Boolean = true
 )
 
 data class QuickSnippet(
     val id: String,
     val trigger: String,
     val text: String
+)
+
+data class DiscordSoundboardSound(
+    val soundId: String,
+    val name: String,
+    val volume: Float = 1f,
+    val emojiName: String? = null,
+    val emojiId: String? = null,
+    val guildId: String? = null
+)
+
+data class IncomingDmCall(
+    val channelId: String,
+    val callerName: String,
+    val callerAvatarUrl: String? = null
+)
+
+data class DiscordScheduledEvent(
+    val id: String,
+    val guildId: String,
+    val name: String,
+    val description: String? = null,
+    val startTime: String = "",
+    val location: String? = null,
+    val userCount: Int = 0,
+    val entityType: Int = 2,
+    val status: Int = 1
+) {
+    val entityLabel: String
+        get() = when (entityType) {
+            1 -> "Stage Channel"
+            2 -> "Voice Channel"
+            3 -> location?.takeIf { it.isNotBlank() } ?: "External Event"
+            else -> "Server Event"
+        }
+    val isLive: Boolean
+        get() = status == 2
+}
+
+data class QueuedOutboxMessage(
+    val id: String,
+    val channelId: String,
+    val channelName: String,
+    val content: String,
+    val createdAtMs: Long,
+    val replyToId: String? = null,
+    val replyPing: Boolean = true
+)
+
+data class SharedIncomingPayload(
+    val text: String? = null,
+    val filename: String? = null,
+    val bytes: ByteArray? = null,
+    val mimeType: String? = null
 )

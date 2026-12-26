@@ -341,6 +341,9 @@ fun ServerInfoAndSettingsSheet(
     var showLeaveConfirm by remember { mutableStateOf(false) }
     var showBansSection by remember { mutableStateOf(false) }
     var showAuditSection by remember { mutableStateOf(false) }
+    var showRolesSection by remember { mutableStateOf(false) }
+    var newRoleName by remember { mutableStateOf("") }
+    var newRoleColor by remember { mutableStateOf(0x5865F2) }
     val bans = state.guildBans[guild.id].orEmpty()
     val auditEntries = state.guildAuditLogs[guild.id].orEmpty()
 
@@ -471,10 +474,11 @@ fun ServerInfoAndSettingsSheet(
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("CREATE CHANNEL", color = palette.textMuted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = newChannelType == 0, onClick = { newChannelType = 0 }, label = { Text("# Text", fontSize = 12.sp) })
-                        FilterChip(selected = newChannelType == 2, onClick = { newChannelType = 2 }, label = { Text("Voice", fontSize = 12.sp) })
-                        FilterChip(selected = newChannelType == 15, onClick = { newChannelType = 15 }, label = { Text("Forum", fontSize = 12.sp) })
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(selected = newChannelType == 0, onClick = { newChannelType = 0 }, label = { Text("Text", fontSize = 11.5.sp) })
+                        FilterChip(selected = newChannelType == 2, onClick = { newChannelType = 2 }, label = { Text("Voice", fontSize = 11.5.sp) })
+                        FilterChip(selected = newChannelType == 15, onClick = { newChannelType = 15 }, label = { Text("Forum", fontSize = 11.5.sp) })
+                        FilterChip(selected = newChannelType == 4, onClick = { newChannelType = 4 }, label = { Text("Category", fontSize = 11.5.sp) })
                     }
                     OutlinedTextField(
                         value = newChannelName,
@@ -495,6 +499,109 @@ fun ServerInfoAndSettingsSheet(
                         Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Create Channel")
+                    }
+                }
+            }
+
+            // Discovery: Scheduled Server Events button
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = palette.blurple.copy(alpha = 0.16f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        onDismiss()
+                        viewModel.openServerEventsSheet()
+                    }
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                ) {
+                    Icon(Icons.Rounded.Event, contentDescription = null, tint = palette.blurple, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Scheduled Server Events", color = palette.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text("View upcoming voice, stage & external events", color = palette.textMuted, fontSize = 11.5.sp)
+                    }
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = palette.textSecondary)
+                }
+            }
+
+            // Server Management: Role Manager (Create & Delete Roles)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = palette.elevatedBg,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showRolesSection = !showRolesSection }
+                    ) {
+                        Icon(Icons.Rounded.AdminPanelSettings, contentDescription = null, tint = palette.blurple, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Role Manager (${roles.size})", color = palette.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                        Icon(
+                            if (showRolesSection) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = null,
+                            tint = palette.textMuted
+                        )
+                    }
+                    if (showRolesSection) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(
+                                value = newRoleName,
+                                onValueChange = { newRoleName = it },
+                                placeholder = { Text("New role name") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                onClick = {
+                                    viewModel.createGuildRole(guild.id, newRoleName, newRoleColor)
+                                    newRoleName = ""
+                                },
+                                enabled = newRoleName.isNotBlank(),
+                                colors = ButtonDefaults.buttonColors(containerColor = palette.blurple)
+                            ) { Text("Add") }
+                        }
+                        val swatches = listOf(0x5865F2, 0x23A55A, 0xF0B232, 0xF23F43, 0xEB459E, 0x1ABC9C)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            swatches.forEach { hex ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF000000L or hex.toLong()))
+                                        .border(
+                                            if (newRoleColor == hex) 2.dp else 0.dp,
+                                            Color.White,
+                                            CircleShape
+                                        )
+                                        .clickable { newRoleColor = hex }
+                                )
+                            }
+                        }
+                        roles.filter { it.name != "@everyone" }.take(25).forEach { role ->
+                            val rColor = if (role.color != 0) Color(0xFF000000L or role.color.toLong()) else palette.textMuted
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
+                            ) {
+                                Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(rColor))
+                                Spacer(Modifier.width(8.dp))
+                                Text(role.name, color = palette.textPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                                IconButton(
+                                    onClick = { viewModel.deleteGuildRole(guild.id, role.id) },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete role", tint = palette.dnd, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
                     }
                 }
             }

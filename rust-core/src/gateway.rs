@@ -559,7 +559,8 @@ async fn run_session(
                                             "guild_id": gid,
                                             "channel_id": cid,
                                             "self_mute": pending_voice.self_mute,
-                                            "self_deaf": pending_voice.self_deaf
+                                            "self_deaf": pending_voice.self_deaf,
+                                            "self_video": pending_voice.self_video
                                         }
                                     });
                                     let _ = sink.send(WsMessage::Text(rejoin.to_string())).await;
@@ -619,10 +620,28 @@ async fn run_session(
                             "MESSAGE_CREATE"
                             | "MESSAGE_UPDATE"
                             | "MESSAGE_DELETE"
+                            | "MESSAGE_DELETE_BULK"
                             | "TYPING_START"
                             | "MESSAGE_REACTION_ADD"
-                            | "MESSAGE_REACTION_REMOVE" => {
+                            | "MESSAGE_REACTION_REMOVE"
+                            | "CHANNEL_CREATE"
+                            | "CHANNEL_UPDATE"
+                            | "CHANNEL_DELETE"
+                            | "CALL_CREATE"
+                            | "CALL_DELETE" => {
                                 push_event(event_queue, event_name, data);
+                            }
+                            "GUILD_CREATE" | "GUILD_UPDATE" | "GUILD_DELETE" => {
+                                // Only lightweight guild fields are needed; full GUILD_CREATE can be megabytes.
+                                push_event(
+                                    event_queue,
+                                    event_name,
+                                    json!({
+                                        "id": data.get("id"),
+                                        "name": data.get("name"),
+                                        "icon": data.get("icon")
+                                    }),
+                                );
                             }
                             _ => {}
                         }

@@ -13,6 +13,35 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub const API_BASE: &str = "https://discord.com/api/v9";
 
 const MAX_RATE_LIMIT_RETRIES: u32 = 5;
+
+static NONCE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn generate_nonce() -> String {
+    let ms = now_epoch_ms();
+    let seq = NONCE_SEQ.fetch_add(1, Ordering::Relaxed) & 0xFFF;
+    let snowflake = (ms.saturating_sub(1_420_070_400_000) << 22) | seq;
+    snowflake.to_string()
+}
+
+fn format_api_error(prefix: &str, status: StatusCode, body: &str) -> String {
+    if let Ok(v) = serde_json::from_str::<Value>(body) {
+        if let Some(msg) = v.get("message").and_then(|m| m.as_str()) {
+            let code_part = v
+                .get("code")
+                .and_then(|c| c.as_i64())
+                .map(|c| format!(" [code {}]", c))
+                .unwrap_or_default();
+            return format!("{} ({}): {}{}", prefix, status.as_u16(), msg, code_part);
+        }
+    }
+    let clean = body.trim().replace("\n", " ").replace("\r", " ");
+    let snippet: String = clean.chars().take(160).collect();
+    if snippet.is_empty() {
+        format!("{} ({})", prefix, status.as_u16())
+    } else {
+        format!("{} ({}): {}", prefix, status.as_u16(), snippet)
+    }
+}
 const MAX_RETRY_AFTER_SECS: f64 = 60.0;
 
 #[derive(Clone)]
@@ -364,7 +393,9 @@ impl DiscordHttp {
         let path = format!("/channels/{}/messages", channel_id);
         let mut payload = json!({
             "content": content,
-            "tts": false
+            "tts": false,
+            "nonce": generate_nonce(),
+            "enforce_nonce": true
         });
         if let Some(ref_id) = reply_to_id {
             if !ref_id.is_empty() {
@@ -393,7 +424,9 @@ impl DiscordHttp {
     ) -> Result<Message> {
         let url = format!("{}/channels/{}/messages", API_BASE, channel_id);
         let mut payload = json!({
-            "content": content
+            "content": content,
+            "nonce": generate_nonce(),
+            "enforce_nonce": true
         });
         if let Some(ref_id) = reply_to_id {
             if !ref_id.is_empty() {
@@ -445,7 +478,7 @@ impl DiscordHttp {
             }
 
             if !status.is_success() {
-                return Err(anyhow!("Upload failed ({}): {}", status.as_u16(), text));
+                return Err(anyhow!("{}", format_api_error("Upload failed", status, &text)));
             }
             return Ok(serde_json::from_str(&text)?);
         }
@@ -694,10 +727,13 @@ impl DiscordHttp {
         duration_secs: f32,
         waveform_b64: &str,
         reply_to: Option<&str>,
+        ping_reply: bool,
     ) -> Result<Message> {
         let url = format!("{}/channels/{}/messages", API_BASE, channel_id);
         let mut payload = json!({
             "flags": 8192,
+            "nonce": generate_nonce(),
+            "enforce_nonce": true,
             "attachments": [{
                 "id": "0",
                 "filename": "voice-message.ogg",
@@ -706,7 +742,14 @@ impl DiscordHttp {
             }]
         });
         if let Some(ref_id) = reply_to.filter(|s| !s.is_empty()) {
-            payload["message_reference"] = json!({ "message_id": ref_id });
+            payload["message_reference"] = json!({
+                "message_id": ref_id,
+                "fail_if_not_exists": false
+            });
+            payload["allowed_mentions"] = json!({
+                "parse": ["users", "roles", "everyone"],
+                "replied_user": ping_reply
+            });
         }
         let payload_json = payload.to_string();
         let mut attempts = 0;
@@ -742,7 +785,7 @@ impl DiscordHttp {
             }
 
             if !status.is_success() {
-                return Err(anyhow!("Voice message upload failed HTTP {}: {}", status.as_u16(), text));
+                return Err(anyhow!("{}", format_api_error("Voice message upload failed", status, &text)));
             }
             let v: Value = serde_json::from_str(&text)?;
             return Ok(serde_json::from_value(v)?);
@@ -881,20 +924,32 @@ impl DiscordHttp {
         bio: &str,
         pronouns: &str,
     ) -> Result<Value> {
-        if !global_name.trim().is_empty() {
-            self.request_json(
-                Method::PATCH,
-                "/users/@me",
-                Some(json!({ "global_name": global_name.trim() })),
-            )
-            .await?;
-        }
         let profile_body = json!({
             "bio": bio,
             "pronouns": pronouns
         });
-        self.request_json(Method::PATCH, "/users/@me/profile", Some(profile_body))
-            .await
+        let profile_res = self
+            .request_json(Method::PATCH, "/users/@me/profile", Some(profile_body))
+            .await?;
+        if !global_name.trim().is_empty() {
+            if let Err(e) = self
+                .request_json(
+                    Method::PATCH,
+                    "/users/@me",
+                    Some(json!({ "global_name": global_name.trim() })),
+                )
+                .await
+            {
+                let msg = e.to_string();
+                if msg.contains("captcha_key") || msg.contains("hcaptcha") {
+                    return Err(anyhow!(
+                        "Bio & pronouns saved, but Discord requires CAPTCHA to change Display Name — update Display Name in the official Discord app."
+                    ));
+                }
+                return Err(e);
+            }
+        }
+        Ok(profile_res)
     }
 
     pub async fn search_gifs(&self, query: &str) -> Result<Value> {
@@ -1053,6 +1108,102 @@ impl DiscordHttp {
             limit.clamp(1, 50)
         );
         self.request_json(Method::GET, &path, None).await
+    }
+
+    pub async fn get_guild_soundboard_sounds(&self, guild_id: &str) -> Result<Value> {
+        let path = format!("/guilds/{}/soundboard-sounds", guild_id);
+        self.request_json(Method::GET, &path, None).await
+    }
+
+    pub async fn send_soundboard_sound(
+        &self,
+        channel_id: &str,
+        sound_id: &str,
+        source_guild_id: &str,
+    ) -> Result<Value> {
+        let path = format!("/channels/{}/send-soundboard-sound", channel_id);
+        let mut body = json!({ "sound_id": sound_id.trim() });
+        if !source_guild_id.trim().is_empty() {
+            if let Some(map) = body.as_object_mut() {
+                map.insert(
+                    "source_guild_id".to_string(),
+                    Value::String(source_guild_id.trim().to_string()),
+                );
+            }
+        }
+        self.request_json(Method::POST, &path, Some(body)).await
+    }
+
+    pub async fn ring_dm_call(&self, channel_id: &str) -> Result<Value> {
+        let path = format!("/channels/{}/call/ring", channel_id);
+        self.request_json(Method::POST, &path, Some(json!({ "recipients": Value::Null })))
+            .await
+    }
+
+    pub async fn stop_ringing_dm_call(&self, channel_id: &str) -> Result<Value> {
+        let path = format!("/channels/{}/call/stop-ringing", channel_id);
+        self.request_json(Method::POST, &path, Some(json!({ "recipients": Value::Null })))
+            .await
+    }
+
+    pub async fn create_guild_role(
+        &self,
+        guild_id: &str,
+        name: &str,
+        color: i32,
+    ) -> Result<Value> {
+        let path = format!("/guilds/{}/roles", guild_id);
+        let body = json!({
+            "name": name.trim(),
+            "color": color.max(0),
+            "hoist": false,
+            "mentionable": true
+        });
+        self.request_json(Method::POST, &path, Some(body)).await
+    }
+
+    pub async fn delete_guild_role(&self, guild_id: &str, role_id: &str) -> Result<Value> {
+        let path = format!("/guilds/{}/roles/{}", guild_id, role_id);
+        self.request_json(Method::DELETE, &path, None).await
+    }
+
+    pub async fn add_member_role(
+        &self,
+        guild_id: &str,
+        user_id: &str,
+        role_id: &str,
+    ) -> Result<Value> {
+        let path = format!("/guilds/{}/members/{}/roles/{}", guild_id, user_id, role_id);
+        self.request_json(Method::PUT, &path, None).await
+    }
+
+    pub async fn remove_member_role(
+        &self,
+        guild_id: &str,
+        user_id: &str,
+        role_id: &str,
+    ) -> Result<Value> {
+        let path = format!("/guilds/{}/members/{}/roles/{}", guild_id, user_id, role_id);
+        self.request_json(Method::DELETE, &path, None).await
+    }
+
+    pub async fn get_guild_scheduled_events(&self, guild_id: &str) -> Result<Value> {
+        let path = format!("/guilds/{}/scheduled-events?with_user_count=true", guild_id);
+        self.request_json(Method::GET, &path, None).await
+    }
+
+    pub async fn update_thread_state(
+        &self,
+        channel_id: &str,
+        archived: bool,
+        locked: bool,
+    ) -> Result<Value> {
+        let path = format!("/channels/{}", channel_id);
+        let body = json!({
+            "archived": archived,
+            "locked": locked
+        });
+        self.request_json(Method::PATCH, &path, Some(body)).await
     }
 }
 

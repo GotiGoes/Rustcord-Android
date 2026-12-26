@@ -179,18 +179,27 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             feedbackBanner?.let { msg ->
+                val isError = msg.contains("failed", ignoreCase = true) ||
+                    msg.contains("CAPTCHA", ignoreCase = true) ||
+                    msg.contains("error", ignoreCase = true)
+                val accent = if (isError) palette.dnd else palette.blurple
                 Surface(
                     shape = RoundedCornerShape(palette.controlCornerDp.dp),
-                    color = palette.blurple.copy(alpha = 0.22f),
+                    color = accent.copy(alpha = 0.22f),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, palette.blurple.copy(alpha = 0.5f), RoundedCornerShape(palette.controlCornerDp.dp))
+                        .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(palette.controlCornerDp.dp))
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                     ) {
-                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = palette.online, modifier = Modifier.size(18.dp))
+                        Icon(
+                            if (isError) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = if (isError) palette.dnd else palette.online,
+                            modifier = Modifier.size(18.dp)
+                        )
                         Spacer(Modifier.width(8.dp))
                         Text(msg, color = palette.textPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f))
                         IconButton(onClick = { feedbackBanner = null }, modifier = Modifier.size(26.dp)) {
@@ -1025,6 +1034,13 @@ private fun NotificationsSettingsPage(
     SettingsSectionHeader("ALERTS & MENTIONS")
     SettingsCard {
         SettingsToggleRow(
+            title = "Android Push Notifications (Mentions & DMs)",
+            subtitle = "Show system notifications when mentioned or messaged in other channels",
+            checked = state.notificationsEnabled,
+            onCheckedChange = { viewModel.setNotificationsEnabled(it) }
+        )
+        HorizontalDivider(color = palette.divider.copy(alpha = 0.5f), thickness = 0.5.dp)
+        SettingsToggleRow(
             title = "In-App Sound Effects",
             subtitle = "Play subtle chimes for mentions and voice events",
             checked = state.soundEffectsEnabled,
@@ -1519,6 +1535,27 @@ private fun VoiceVideoSettingsPage(
             subtitle = "Start muted whenever you connect to a voice channel",
             checked = state.autoMuteOnVoiceJoin,
             onCheckedChange = { viewModel.setAutoMuteOnVoiceJoin(it) }
+        )
+        HorizontalDivider(color = palette.divider.copy(alpha = 0.5f), thickness = 0.5.dp)
+        SettingsToggleRow(
+            title = "Noise Suppression (NS)",
+            subtitle = "Hardware background noise reduction on microphone input",
+            checked = state.voiceNoiseSuppression,
+            onCheckedChange = { viewModel.setVoiceNoiseSuppression(it) }
+        )
+        HorizontalDivider(color = palette.divider.copy(alpha = 0.5f), thickness = 0.5.dp)
+        SettingsToggleRow(
+            title = "Echo Cancellation (AEC)",
+            subtitle = "Cancel speaker playback bleed during hands-free calls",
+            checked = state.voiceEchoCancellation,
+            onCheckedChange = { viewModel.setVoiceEchoCancellation(it) }
+        )
+        HorizontalDivider(color = palette.divider.copy(alpha = 0.5f), thickness = 0.5.dp)
+        SettingsToggleRow(
+            title = "Automatic Gain Control (AGC)",
+            subtitle = "Normalize microphone loudness automatically",
+            checked = state.voiceAutoGainControl,
+            onCheckedChange = { viewModel.setVoiceAutoGainControl(it) }
         )
     }
 

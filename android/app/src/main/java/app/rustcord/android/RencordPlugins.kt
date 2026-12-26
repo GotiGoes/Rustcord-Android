@@ -45,6 +45,10 @@ object RencordRegistry {
     const val MEMBER_COUNT = "member_count"
     const val CALL_TIMER = "call_timer"
     const val VOICE_CHAT_DOUBLE_CLICK = "voice_chat_double_click"
+    const val FAKE_NITRO_EMOJI = "fake_nitro_emoji"
+    const val CHANNEL_EXPORTER = "channel_exporter"
+    const val AUTO_SCROLL_BOTTOM = "auto_scroll_bottom"
+    const val HIDE_BLOCKED_MESSAGES = "hide_blocked_messages"
 
     val ALL_PLUGINS: List<RencordPluginMeta> = listOf(
         RencordPluginMeta(
@@ -150,6 +154,34 @@ object RencordRegistry {
             name = "VoiceChatDoubleClick",
             description = "Requires tapping a voice channel twice to join, preventing accidental voice connections.",
             category = RencordCategory.VOICE,
+            defaultEnabled = false
+        ),
+        RencordPluginMeta(
+            id = FAKE_NITRO_EMOJI,
+            name = "FakeNitro Emoji Links",
+            description = "Converts custom <:emoji:id> tags into CDN image links when sending so non-Nitro accounts can use custom emojis anywhere.",
+            category = RencordCategory.CHAT,
+            defaultEnabled = false
+        ),
+        RencordPluginMeta(
+            id = CHANNEL_EXPORTER,
+            name = "Channel Chat Exporter",
+            description = "Adds Export Chat (.txt) to the channel menu to copy a timestamped transcript of loaded messages.",
+            category = RencordCategory.DEVELOPER,
+            defaultEnabled = true
+        ),
+        RencordPluginMeta(
+            id = AUTO_SCROLL_BOTTOM,
+            name = "Auto-Scroll on New Message",
+            description = "Automatically scrolls to the newest message whenever incoming chat arrives.",
+            category = RencordCategory.UI,
+            defaultEnabled = true
+        ),
+        RencordPluginMeta(
+            id = HIDE_BLOCKED_MESSAGES,
+            name = "Hide Blocked Messages",
+            description = "Completely hides messages sent by users you have blocked.",
+            category = RencordCategory.PRIVACY,
             defaultEnabled = false
         ),
         RencordPluginMeta(
@@ -282,5 +314,15 @@ object RencordEngine {
         } else {
             String.format("%02d:%02d", mins, secs)
         }
+    }
+}
+
+fun applyFakeNitroEmojis(text: String): String {
+    val regex = Regex("<(a?):([a-zA-Z0-9_]+):(\\d+)>")
+    return regex.replace(text) { m ->
+        val animated = m.groupValues[1] == "a"
+        val id = m.groupValues[3]
+        val ext = if (animated) "gif" else "webp"
+        "https://cdn.discordapp.com/emojis/$id.$ext?size=48&quality=lossless"
     }
 }

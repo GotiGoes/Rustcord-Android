@@ -66,12 +66,28 @@ fun MainScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
 
-    val channelDrafts = remember { mutableStateMapOf<String, String>() }
+    val channelDrafts = viewModel.channelDrafts
     var composerText by remember { mutableStateOf("") }
     var showEmojiBar by remember { mutableStateOf(false) }
     var showFormatBar by remember { mutableStateOf(false) }
     var showComposerEmojiPicker by remember { mutableStateOf(false) }
     var showComposerPlusMenu by remember { mutableStateOf(false) }
+    var pendingAttachment by remember { mutableStateOf<PendingAttachmentDraft?>(null) }
+    LaunchedEffect(state.pendingSharedPayload) {
+        val shared = state.pendingSharedPayload ?: return@LaunchedEffect
+        if (shared.bytes != null && shared.filename != null) {
+            pendingAttachment = PendingAttachmentDraft(
+                filename = shared.filename,
+                bytes = shared.bytes,
+                mimeType = shared.mimeType ?: "application/octet-stream"
+            )
+            if (!shared.text.isNullOrBlank()) composerText = shared.text
+        } else if (!shared.text.isNullOrBlank()) {
+            composerText = if (composerText.isBlank()) shared.text else "$composerText ${shared.text}"
+            viewModel.showToast("Shared text ready to send")
+        }
+        viewModel.consumeSharedPayload()
+    }
     var reactionEmojiPickerTarget by remember { mutableStateOf<DiscordMessage?>(null) }
     var threadTargetMessage by remember { mutableStateOf<DiscordMessage?>(null) }
     var selectedMessageForMenu by remember { mutableStateOf<DiscordMessage?>(null) }
@@ -157,12 +173,11 @@ fun MainScreen(
             }
             loaded
                 .onSuccess { (fileName, bytes, mime) ->
-                    viewModel.sendAttachment(fileName, bytes, mime, captionToSend) { sentChannelId ->
-                        channelDrafts.remove(sentChannelId)
-                        if (state.selectedChannel?.id == sentChannelId) {
-                            composerText = ""
-                        }
-                    }
+                    pendingAttachment = PendingAttachmentDraft(
+                        filename = fileName,
+                        bytes = bytes,
+                        mimeType = mime
+                    )
                 }
                 .onFailure { err ->
                     viewModel.reportError(err.message ?: "Failed to read attachment.")
@@ -414,7 +429,13 @@ fun MainScreen(
                                 Icon(Icons.Rounded.Search, contentDescription = "Quick Switcher")
                             }
                         }
-                        if (state.selectedChannel != null) {
+                        val activeCh = state.selectedChannel
+                        if (activeCh != null && (activeCh.type == 1 || activeCh.type == 3)) {
+                            IconButton(onClick = { viewModel.startDmCall(activeCh) }) {
+                                Icon(Icons.Rounded.Call, contentDescription = "Start Voice Call")
+                            }
+                        }
+                        if (activeCh != null) {
                             IconButton(onClick = { viewModel.openMembersSheet() }) {
                                 Icon(Icons.Rounded.Group, contentDescription = "Members")
                             }
@@ -463,6 +484,14 @@ fun MainScreen(
                                     }
                                 )
                                 if (state.selectedGuildId != null) {
+                                    DropdownMenuItem(
+                                        leadingIcon = { Icon(Icons.Rounded.Event, contentDescription = null) },
+                                        text = { Text("Server Events", color = LocalRustCordPalette.current.textPrimary) },
+                                        onClick = {
+                                            showTopBarMenu = false
+                                            viewModel.openServerEventsSheet()
+                                        }
+                                    )
                                     state.selectedChannel?.takeIf { !it.isThread }?.let { ch ->
                                         DropdownMenuItem(
                                             leadingIcon = { Icon(Icons.Rounded.DynamicFeed, contentDescription = null) },
@@ -513,6 +542,18 @@ fun MainScreen(
                                             viewModel.openScheduleMessageSheet()
                                         }
                                     )
+                                    if (RencordRegistry.CHANNEL_EXPORTER in state.enabledPlugins) {
+                                        DropdownMenuItem(
+                                            leadingIcon = { Icon(Icons.Rounded.Description, contentDescription = null) },
+                                            text = { Text("Export Chat (.txt)", color = LocalRustCordPalette.current.textPrimary) },
+                                            onClick = {
+                                                showTopBarMenu = false
+                                                val txt = viewModel.exportCurrentChannelTranscript()
+                                                clipboard.setText(AnnotatedString(txt))
+                                                viewModel.showToast("Chat transcript copied to clipboard")
+                                            }
+                                        )
+                                    }
                                     DropdownMenuItem(
                                         leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null) },
                                         text = { Text("Refresh Channel", color = LocalRustCordPalette.current.textPrimary) },
@@ -614,6 +655,43 @@ fun MainScreen(
                     }
                 }
 
+                AnimatedVisibility(visible = state.queuedOutboxMessages.isNotEmpty()) {
+                    Surface(
+                        color = Color(0x33F0B232),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Rounded.CloudOff, contentDescription = null, tint = Color(0xFFF0B232), modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "${state.queuedOutboxMessages.size} message(s) queued offline",
+                                color = LocalRustCordPalette.current.textPrimary,
+                                fontSize = 12.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = { viewModel.retryOutboxMessages() }) {
+                                Text("Retry", color = Color(0xFFF0B232), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                            IconButton(onClick = { viewModel.clearOutboxMessages() }, modifier = Modifier.size(24.dp)) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Clear", tint = LocalRustCordPalette.current.textSecondary, modifier = Modifier.size(15.dp))
+                            }
+                        }
+                    }
+                }
+
+                AnimatedVisibility(visible = state.incomingCall != null) {
+                    state.incomingCall?.let { call ->
+                        IncomingCallBanner(
+                            call = call,
+                            onAccept = { viewModel.acceptIncomingCall() },
+                            onDecline = { viewModel.declineIncomingCall() }
+                        )
+                    }
+                }
+
                 AnimatedVisibility(visible = state.activeVoiceChannel != null) {
                     VoiceConnectedBanner(
                         state = state,
@@ -655,7 +733,10 @@ fun MainScreen(
                             MessageFeed(
                                 channel = state.selectedChannel,
                                 currentUserId = state.currentUser?.id,
-                                messages = state.messages,
+                                messages = if (RencordRegistry.HIDE_BLOCKED_MESSAGES in state.enabledPlugins) {
+                                    val blockedIds = state.relationships.filter { it.isBlocked }.map { it.user.id }.toSet()
+                                    state.messages.filterNot { it.author.id in blockedIds }
+                                } else state.messages,
                                 userLookup = userLookup,
                                 channelLookup = channelLookup,
                                 guildRoles = activeGuildRoles,
@@ -1267,6 +1348,14 @@ fun MainScreen(
                                         }
                                     )
                                     DropdownMenuItem(
+                                        leadingIcon = { Icon(Icons.Rounded.Terminal, contentDescription = null) },
+                                        text = { Text("Slash Commands", color = LocalRustCordPalette.current.textPrimary) },
+                                        onClick = {
+                                            showComposerPlusMenu = false
+                                            viewModel.openSlashBuilderSheet()
+                                        }
+                                    )
+                                    DropdownMenuItem(
                                         leadingIcon = { Icon(Icons.Rounded.Gif, contentDescription = null) },
                                         text = { Text("Send GIF", color = LocalRustCordPalette.current.textPrimary) },
                                         onClick = {
@@ -1848,7 +1937,17 @@ fun MainScreen(
                 }
             },
             onSelectVideoQuality = { preset -> viewModel.setVoiceVideoQuality(preset) },
-            onAttachCameraPreview = { surface -> viewModel.attachCameraPreviewSurface(surface) }
+            onAttachCameraPreview = { surface -> viewModel.attachCameraPreviewSurface(surface) },
+            onOpenSoundboard = { viewModel.openSoundboardSheet() },
+            onEnterPip = {
+                val act = context as? MainActivity
+                if (act == null || !act.enterPipMode()) {
+                    viewModel.showToast("Picture-in-Picture is not supported on this device.")
+                }
+            },
+            onToggleNoiseSuppression = { viewModel.setVoiceNoiseSuppression(it) },
+            onToggleEchoCancellation = { viewModel.setVoiceEchoCancellation(it) },
+            onToggleAutoGain = { viewModel.setVoiceAutoGainControl(it) }
         )
     }
 
@@ -1929,7 +2028,8 @@ fun MainScreen(
             onBanMember = { gid, uid -> viewModel.banMember(gid, uid) },
             isLoadingProfile = state.isLoadingProfile,
             guildRoles = state.selectedGuildId?.let { state.guildRoles[it] }.orEmpty(),
-            streamerMode = state.streamerMode
+            streamerMode = state.streamerMode,
+            onToggleMemberRole = { gid, uid, rid, assigned -> viewModel.toggleMemberRole(gid, uid, rid, assigned) }
         )
     }
 
@@ -2106,6 +2206,7 @@ fun MainScreen(
             channel = state.selectedChannel,
             onSave = { name, topic, slow -> viewModel.updateCurrentChannel(name, topic, slow) },
             onDelete = { viewModel.deleteCurrentChannel() },
+            onUpdateThreadState = { archived, locked -> viewModel.updateThreadState(state.selectedChannel.id, archived, locked) },
             onDismiss = { viewModel.closeEditChannelSheet() }
         )
     }
@@ -2149,6 +2250,57 @@ fun MainScreen(
             onAddSnippet = { trigger, text -> viewModel.addQuickSnippet(trigger, text) },
             onDeleteSnippet = { viewModel.deleteQuickSnippet(it) },
             onDismiss = { viewModel.closeQuickSnippetsSheet() }
+        )
+    }
+
+    // Phase 12 Sheets: Soundboard & Pre-Upload Attachment Editor
+    if (state.showSoundboardSheet) {
+        val sbGid = state.activeVoiceChannel?.guildId ?: state.selectedGuildId
+        val sounds = sbGid?.let { state.guildSoundboardSounds[it] }.orEmpty()
+        SoundboardSheet(
+            sounds = sounds,
+            onPlaySound = { viewModel.playSoundboardSound(it) },
+            onDismiss = { viewModel.closeSoundboardSheet() }
+        )
+    }
+
+    pendingAttachment?.let { draft ->
+        AttachmentPreviewSheet(
+            draft = draft,
+            initialCaption = composerText,
+            onSend = { finalName, finalBytes, finalCaption ->
+                pendingAttachment = null
+                viewModel.sendAttachment(finalName, finalBytes, draft.mimeType, finalCaption) { sentChannelId ->
+                    channelDrafts.remove(sentChannelId)
+                    if (state.selectedChannel?.id == sentChannelId) {
+                        composerText = ""
+                    }
+                }
+            },
+            onDismiss = { pendingAttachment = null }
+        )
+    }
+
+    // Phase 13 Sheets: Server Scheduled Events & Slash Command Builder
+    if (state.showServerEventsSheet && state.selectedGuildId != null) {
+        val gName = state.guilds.firstOrNull { it.id == state.selectedGuildId }?.name ?: "Server"
+        ServerEventsSheet(
+            guildName = gName,
+            events = state.guildScheduledEvents[state.selectedGuildId].orEmpty(),
+            isLoading = state.isLoadingEvents,
+            onDismiss = { viewModel.closeServerEventsSheet() }
+        )
+    }
+
+    if (state.showSlashBuilderSheet) {
+        val cmds = state.selectedGuildId?.let { state.guildSlashCommands[it] }.orEmpty()
+        SlashCommandBuilderSheet(
+            commands = cmds,
+            onInsertCommand = { cmdText ->
+                composerText = cmdText
+                state.selectedChannel?.id?.let { channelDrafts[it] = cmdText }
+            },
+            onDismiss = { viewModel.closeSlashBuilderSheet() }
         )
     }
 

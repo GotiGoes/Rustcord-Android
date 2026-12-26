@@ -238,7 +238,12 @@ fun VoiceRoomSheet(
     onFlipCamera: () -> Unit = {},
     onToggleScreenShare: () -> Unit = {},
     onSelectVideoQuality: (VideoQualityPreset) -> Unit = {},
-    onAttachCameraPreview: (Surface?) -> Unit = {}
+    onAttachCameraPreview: (Surface?) -> Unit = {},
+    onOpenSoundboard: () -> Unit = {},
+    onEnterPip: () -> Unit = {},
+    onToggleNoiseSuppression: (Boolean) -> Unit = {},
+    onToggleEchoCancellation: (Boolean) -> Unit = {},
+    onToggleAutoGain: (Boolean) -> Unit = {}
 ) {
     val ch = state.activeVoiceChannel ?: return
     val palette = LocalRustCordPalette.current
@@ -388,7 +393,44 @@ fun VoiceRoomSheet(
                 )
             }
 
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
+            // Phase 12: Hardware Audio FX chips + Soundboard & PiP quick actions
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                FilterChip(
+                    selected = state.voiceNoiseSuppression,
+                    onClick = { onToggleNoiseSuppression(!state.voiceNoiseSuppression) },
+                    label = { Text("NS", fontSize = 11.5.sp) }
+                )
+                FilterChip(
+                    selected = state.voiceEchoCancellation,
+                    onClick = { onToggleEchoCancellation(!state.voiceEchoCancellation) },
+                    label = { Text("AEC", fontSize = 11.5.sp) }
+                )
+                FilterChip(
+                    selected = state.voiceAutoGainControl,
+                    onClick = { onToggleAutoGain(!state.voiceAutoGainControl) },
+                    label = { Text("AGC", fontSize = 11.5.sp) }
+                )
+                Spacer(Modifier.weight(1f))
+                FilledTonalIconButton(
+                    onClick = onOpenSoundboard,
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(Icons.Rounded.MusicNote, contentDescription = "Soundboard", modifier = Modifier.size(18.dp))
+                }
+                FilledTonalIconButton(
+                    onClick = onEnterPip,
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(Icons.Rounded.PictureInPictureAlt, contentDescription = "Picture-in-Picture", modifier = Modifier.size(18.dp))
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
             HorizontalDivider(color = palette.divider)
             Spacer(Modifier.height(10.dp))
 
@@ -407,13 +449,22 @@ fun VoiceRoomSheet(
                         .padding(bottom = 10.dp)
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        Box(
+                        BoxWithConstraints(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(190.dp)
+                                .height(220.dp)
                                 .background(Color(0xFF12141B))
                         ) {
+                            val stageAspect = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else 16f / 9f
+                            fun fitSurfaceModifier(videoAspect: Float): Modifier {
+                                val safeAspect = videoAspect.coerceIn(0.4f, 3.0f)
+                                return if (safeAspect > stageAspect) {
+                                    Modifier.width(maxWidth).height((maxWidth.value / safeAspect).dp)
+                                } else {
+                                    Modifier.height(maxHeight).width((maxHeight.value * safeAspect).dp)
+                                }
+                            }
                             when {
                                 state.voiceCameraEnabled -> {
                                     AndroidView(
@@ -430,7 +481,7 @@ fun VoiceRoomSheet(
                                                 })
                                             }
                                         },
-                                        modifier = Modifier.fillMaxSize()
+                                        modifier = fitSurfaceModifier(state.voiceCameraAspectRatio)
                                     )
                                     Surface(
                                         shape = RoundedCornerShape(6.dp),
@@ -509,6 +560,8 @@ fun VoiceRoomSheet(
                                 }
                                 remoteVideoPeers.isNotEmpty() -> {
                                     var hasRemoteFrame by remember { mutableStateOf(false) }
+                                    var remoteAspectRatio by remember { mutableStateOf(16f / 9f) }
+                                    var decoderError by remember { mutableStateOf<String?>(null) }
                                     var decoderRef by remember { mutableStateOf<RemoteVideoDecoder?>(null) }
                                     DisposableEffect(Unit) {
                                         onDispose {
@@ -522,9 +575,25 @@ fun VoiceRoomSheet(
                                                 holder.addCallback(object : SurfaceHolder.Callback {
                                                     override fun surfaceCreated(holder: SurfaceHolder) {
                                                         decoderRef?.stop()
-                                                        val dec = RemoteVideoDecoder(holder.surface) {
-                                                            hasRemoteFrame = true
-                                                        }
+                                                        decoderError = null
+                                                        val dec = RemoteVideoDecoder(
+                                                            outputSurface = holder.surface,
+                                                            onFirstFrame = {
+                                                                post {
+                                                                    hasRemoteFrame = true
+                                                                    decoderError = null
+                                                                }
+                                                            },
+                                                            onError = { err ->
+                                                                post { decoderError = err }
+                                                            },
+                                                            onVideoSizeChanged = { w, h ->
+                                                                if (w > 0 && h > 0) {
+                                                                    val ratio = (w.toFloat() / h.toFloat()).coerceIn(0.4f, 3.0f)
+                                                                    post { remoteAspectRatio = ratio }
+                                                                }
+                                                            }
+                                                        )
                                                         decoderRef = dec
                                                         dec.start()
                                                     }
@@ -536,9 +605,16 @@ fun VoiceRoomSheet(
                                                 })
                                             }
                                         },
-                                        modifier = Modifier.fillMaxSize()
+                                        modifier = fitSurfaceModifier(remoteAspectRatio)
                                     )
-                                    if (!hasRemoteFrame) {
+                                    if (decoderError != null) {
+                                        Text(
+                                            decoderError ?: "Video decoder error",
+                                            color = palette.dnd,
+                                            fontSize = 12.sp,
+                                            modifier = Modifier.padding(16.dp)
+                                        )
+                                    } else if (!hasRemoteFrame) {
                                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                             CircularProgressIndicator(
                                                 color = palette.blurple,
@@ -942,7 +1018,8 @@ fun UserProfileSheet(
     onTimeoutMember: (String, String, Int?) -> Unit = { _, _, _ -> },
     onKickMember: (String, String) -> Unit = { _, _ -> },
     onBanMember: (String, String) -> Unit = { _, _ -> },
-    streamerMode: Boolean = false
+    streamerMode: Boolean = false,
+    onToggleMemberRole: (guildId: String, userId: String, roleId: String, assigned: Boolean) -> Unit = { _, _, _, _ -> }
 ) {
     val palette = LocalRustCordPalette.current
     val clipboard = LocalClipboardManager.current
@@ -1191,6 +1268,14 @@ fun UserProfileSheet(
                 }
 
                 Spacer(Modifier.height(14.dp))
+                if (guildId != null && guildRoles.isNotEmpty()) {
+                    MemberRoleAssignmentRow(
+                        guildRoles = guildRoles,
+                        assignedRoleIds = profile?.guildRoleIds.orEmpty().toSet(),
+                        onToggleRole = { rid, assigned -> onToggleMemberRole(guildId, user.id, rid, assigned) }
+                    )
+                    Spacer(Modifier.height(10.dp))
+                }
                 MemberModerationSection(
                     user = user,
                     guildId = guildId,

@@ -59,7 +59,8 @@ object RustCordBridge {
         oggBytes: ByteArray,
         durationSecs: Float,
         waveformB64: String,
-        replyToId: String
+        replyToId: String,
+        pingReply: Boolean
     ): String
     @JvmStatic private external fun nativeGetGuildCommands(guildId: String): String
     @JvmStatic private external fun nativeSetVoiceVideo(selfMute: Boolean, selfDeaf: Boolean, selfVideo: Boolean)
@@ -99,6 +100,16 @@ object RustCordBridge {
     @JvmStatic private external fun nativeGetGuildStickers(guildId: String): String
     @JvmStatic private external fun nativeSendSticker(channelId: String, stickerId: String, replyTo: String): String
     @JvmStatic private external fun nativeGetGuildAuditLogs(guildId: String, limit: Int): String
+    @JvmStatic private external fun nativeGetGuildSoundboardSounds(guildId: String): String
+    @JvmStatic private external fun nativeSendSoundboardSound(channelId: String, soundId: String, sourceGuildId: String): String
+    @JvmStatic private external fun nativeRingDmCall(channelId: String): String
+    @JvmStatic private external fun nativeStopRingingDmCall(channelId: String): String
+    @JvmStatic private external fun nativeCreateGuildRole(guildId: String, name: String, color: Int): String
+    @JvmStatic private external fun nativeDeleteGuildRole(guildId: String, roleId: String): String
+    @JvmStatic private external fun nativeAddMemberRole(guildId: String, userId: String, roleId: String): String
+    @JvmStatic private external fun nativeRemoveMemberRole(guildId: String, userId: String, roleId: String): String
+    @JvmStatic private external fun nativeGetGuildScheduledEvents(guildId: String): String
+    @JvmStatic private external fun nativeUpdateThreadState(channelId: String, archived: Boolean, locked: Boolean): String
 
     private fun unwrapObject(raw: String): Result<JSONObject> = runCatching {
         val obj = JSONObject(raw)
@@ -303,7 +314,8 @@ object RustCordBridge {
         oggBytes: ByteArray,
         durationSecs: Float,
         waveformB64: String,
-        replyToId: String? = null
+        replyToId: String? = null,
+        pingReply: Boolean = true
     ): Result<DiscordMessage> = withContext(Dispatchers.IO) {
         unwrapObject(
             nativeSendVoiceMessage(
@@ -311,7 +323,8 @@ object RustCordBridge {
                 oggBytes,
                 durationSecs,
                 waveformB64,
-                replyToId.orEmpty()
+                replyToId.orEmpty(),
+                pingReply
             )
         ).map { DiscordParsers.parseMessage(it) }
     }
@@ -476,6 +489,60 @@ object RustCordBridge {
         withContext(Dispatchers.IO) {
             unwrapObject(nativeGetGuildAuditLogs(guildId, limit)).map {
                 DiscordParsers.parseAuditLogs(it)
+            }
+        }
+
+    suspend fun getGuildSoundboardSounds(guildId: String): Result<List<DiscordSoundboardSound>> =
+        withContext(Dispatchers.IO) {
+            unwrapObject(nativeGetGuildSoundboardSounds(guildId)).map {
+                DiscordParsers.parseSoundboardSounds(it)
+            }
+        }
+
+    suspend fun sendSoundboardSound(
+        channelId: String,
+        soundId: String,
+        sourceGuildId: String? = null
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        unwrapUnit(nativeSendSoundboardSound(channelId, soundId, sourceGuildId.orEmpty()))
+    }
+
+    suspend fun ringDmCall(channelId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        unwrapUnit(nativeRingDmCall(channelId))
+    }
+
+    suspend fun stopRingingDmCall(channelId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        unwrapUnit(nativeStopRingingDmCall(channelId))
+    }
+
+    suspend fun createGuildRole(guildId: String, name: String, color: Int): Result<DiscordRole> =
+        withContext(Dispatchers.IO) {
+            unwrapObject(nativeCreateGuildRole(guildId, name, color)).map { DiscordParsers.parseRole(it) }
+        }
+
+    suspend fun deleteGuildRole(guildId: String, roleId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        unwrapUnit(nativeDeleteGuildRole(guildId, roleId))
+    }
+
+    suspend fun addMemberRole(guildId: String, userId: String, roleId: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            unwrapUnit(nativeAddMemberRole(guildId, userId, roleId))
+        }
+
+    suspend fun removeMemberRole(guildId: String, userId: String, roleId: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            unwrapUnit(nativeRemoveMemberRole(guildId, userId, roleId))
+        }
+
+    suspend fun getGuildScheduledEvents(guildId: String): Result<List<DiscordScheduledEvent>> =
+        withContext(Dispatchers.IO) {
+            unwrapArray(nativeGetGuildScheduledEvents(guildId)).map { DiscordParsers.parseScheduledEvents(it) }
+        }
+
+    suspend fun updateThreadState(channelId: String, archived: Boolean, locked: Boolean): Result<DiscordChannel> =
+        withContext(Dispatchers.IO) {
+            unwrapObject(nativeUpdateThreadState(channelId, archived, locked)).map {
+                DiscordParsers.parseChannel(it)
             }
         }
 }

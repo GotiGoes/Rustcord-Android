@@ -38,6 +38,14 @@ class TokenStorage(context: Context) {
     private val settingsPrefs: SharedPreferences =
         context.getSharedPreferences("rustcord_settings_prefs", Context.MODE_PRIVATE)
 
+    init {
+        // Immediately purge any legacy unencrypted offline message cache on startup.
+        val legacyKeys = settingsPrefs.all.keys.filter { it.startsWith("offline_ch_") }
+        if (legacyKeys.isNotEmpty()) {
+            settingsPrefs.edit().apply { legacyKeys.forEach { remove(it) } }.apply()
+        }
+    }
+
     @Volatile
     private var inMemoryToken: String? = null
 
@@ -606,6 +614,167 @@ class TokenStorage(context: Context) {
             })
         }
         settingsPrefs.edit().putString("quick_snippets_json", arr.toString()).apply()
+    }
+
+    fun isNoiseSuppressionEnabled(): Boolean = settingsPrefs.getBoolean("voice_ns", true)
+    fun setNoiseSuppressionEnabled(enabled: Boolean) { settingsPrefs.edit().putBoolean("voice_ns", enabled).apply() }
+
+    fun isEchoCancellationEnabled(): Boolean = settingsPrefs.getBoolean("voice_aec", true)
+    fun setEchoCancellationEnabled(enabled: Boolean) { settingsPrefs.edit().putBoolean("voice_aec", enabled).apply() }
+
+    fun isAutoGainControlEnabled(): Boolean = settingsPrefs.getBoolean("voice_agc", true)
+    fun setAutoGainControlEnabled(enabled: Boolean) { settingsPrefs.edit().putBoolean("voice_agc", enabled).apply() }
+
+    fun isNotificationsEnabled(): Boolean = settingsPrefs.getBoolean("notifications_enabled", true)
+    fun setNotificationsEnabled(enabled: Boolean) { settingsPrefs.edit().putBoolean("notifications_enabled", enabled).apply() }
+
+    fun saveChannelMessagesCache(userId: String?, channelId: String, messages: List<DiscordMessage>) {
+        val uid = userId?.takeIf { it.isNotBlank() } ?: return
+        val prefs = securePrefs ?: return
+        val arr = JSONArray()
+        messages.takeLast(25).forEach { m ->
+            arr.put(JSONObject().apply {
+                put("id", m.id)
+                put("channel_id", m.channelId)
+                put("content", m.content)
+                put("timestamp", m.timestamp)
+                put("author_id", m.author.id)
+                put("author_username", m.author.username)
+                put("author_global", m.author.globalName ?: "")
+                put("author_avatar", m.author.avatar ?: "")
+                put("author_bot", m.author.bot)
+            })
+        }
+        prefs.edit().putString("offline_ch_${uid}_$channelId", arr.toString()).apply()
+    }
+
+    fun loadChannelMessagesCache(userId: String?, channelId: String): List<DiscordMessage> {
+        val uid = userId?.takeIf { it.isNotBlank() } ?: return emptyList()
+        val raw = securePrefs?.getString("offline_ch_${uid}_$channelId", null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val id = o.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                DiscordMessage(
+                    id = id,
+                    channelId = o.optString("channel_id", channelId),
+                    content = o.optString("content", ""),
+                    timestamp = o.optString("timestamp", ""),
+                    author = DiscordUser(
+                        id = o.optString("author_id"),
+                        username = o.optString("author_username", "Unknown"),
+                        globalName = o.optString("author_global").takeIf { it.isNotBlank() },
+                        avatar = o.optString("author_avatar").takeIf { it.isNotBlank() },
+                        bot = o.optBoolean("author_bot", false)
+                    )
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun clearChannelMessagesCache(userId: String? = null) {
+        val legacyKeys = settingsPrefs.all.keys.filter { it.startsWith("offline_ch_") }
+        if (legacyKeys.isNotEmpty()) {
+            settingsPrefs.edit().apply { legacyKeys.forEach { remove(it) } }.apply()
+        }
+        val prefs = securePrefs ?: return
+        val prefix = if (!userId.isNullOrBlank()) "offline_ch_${userId}_" else "offline_ch_"
+        val keys = prefs.all.keys.filter { it.startsWith(prefix) }
+        if (keys.isNotEmpty()) {
+            prefs.edit().apply { keys.forEach { remove(it) } }.apply()
+        }
+    }
+
+    fun saveScheduledMessages(userId: String?, list: List<ScheduledMessage>) {
+        val uid = userId?.takeIf { it.isNotBlank() } ?: return
+        val prefs = securePrefs ?: return
+        val arr = JSONArray()
+        list.take(50).forEach { s ->
+            arr.put(JSONObject().apply {
+                put("id", s.id)
+                put("channelId", s.channelId)
+                put("channelName", s.channelName)
+                put("content", s.content)
+                put("sendAtEpochMs", s.sendAtEpochMs)
+                put("replyToId", s.replyToId ?: "")
+                put("replyPing", s.replyPing)
+            })
+        }
+        prefs.edit().putString("scheduled_msgs_$uid", arr.toString()).apply()
+    }
+
+    fun loadScheduledMessages(userId: String?): List<ScheduledMessage> {
+        val uid = userId?.takeIf { it.isNotBlank() } ?: return emptyList()
+        val raw = securePrefs?.getString("scheduled_msgs_$uid", null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val id = o.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val cid = o.optString("channelId").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val content = o.optString("content").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                ScheduledMessage(
+                    id = id,
+                    channelId = cid,
+                    channelName = o.optString("channelName", "channel"),
+                    content = content,
+                    sendAtEpochMs = o.optLong("sendAtEpochMs", 0L),
+                    replyToId = o.optString("replyToId").takeIf { it.isNotBlank() },
+                    replyPing = o.optBoolean("replyPing", true)
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveOutboxMessages(userId: String?, list: List<QueuedOutboxMessage>) {
+        val uid = userId?.takeIf { it.isNotBlank() } ?: return
+        val prefs = securePrefs ?: return
+        val arr = JSONArray()
+        list.take(50).forEach { q ->
+            arr.put(JSONObject().apply {
+                put("id", q.id)
+                put("channelId", q.channelId)
+                put("channelName", q.channelName)
+                put("content", q.content)
+                put("createdAtMs", q.createdAtMs)
+                put("replyToId", q.replyToId ?: "")
+                put("replyPing", q.replyPing)
+            })
+        }
+        prefs.edit().putString("outbox_msgs_$uid", arr.toString()).apply()
+    }
+
+    fun loadOutboxMessages(userId: String?): List<QueuedOutboxMessage> {
+        val uid = userId?.takeIf { it.isNotBlank() } ?: return emptyList()
+        val raw = securePrefs?.getString("outbox_msgs_$uid", null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val id = o.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val cid = o.optString("channelId").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val content = o.optString("content").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                QueuedOutboxMessage(
+                    id = id,
+                    channelId = cid,
+                    channelName = o.optString("channelName", "channel"),
+                    content = content,
+                    createdAtMs = o.optLong("createdAtMs", System.currentTimeMillis()),
+                    replyToId = o.optString("replyToId").takeIf { it.isNotBlank() },
+                    replyPing = o.optBoolean("replyPing", true)
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun clearAccountTransientCaches(userId: String?) {
+        clearChannelMessagesCache(userId)
+        val uid = userId?.takeIf { it.isNotBlank() } ?: return
+        securePrefs?.edit()
+            ?.remove("scheduled_msgs_$uid")
+            ?.remove("outbox_msgs_$uid")
+            ?.apply()
     }
 
     fun resetSettings() {
