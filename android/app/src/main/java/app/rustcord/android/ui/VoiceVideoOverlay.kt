@@ -213,7 +213,7 @@ fun MultiPeerVideoStage(
         state.voiceActiveVideoSsrcs,
         state.voiceVideoSsrcToUser,
         remoteVideoPeers,
-        state.speakingUserIds
+        participants
     ) {
         buildList {
             if (state.voiceCameraEnabled) {
@@ -223,7 +223,7 @@ fun MultiPeerVideoStage(
                         label = "You • ${state.voiceVideoQuality.label}",
                         isLocal = true,
                         targetSsrc = null,
-                        isSpeaking = state.currentUser?.id in state.speakingUserIds
+                        isSpeaking = participants.any { it.userId == state.currentUser?.id && it.speaking }
                     )
                 )
             }
@@ -240,7 +240,7 @@ fun MultiPeerVideoStage(
                         label = peer?.displayName ?: "Stream #${ssrc and 0xFF}",
                         isLocal = false,
                         targetSsrc = ssrc,
-                        isSpeaking = uid != null && uid in state.speakingUserIds
+                        isSpeaking = peer?.speaking == true
                     )
                 )
             }
@@ -253,7 +253,7 @@ fun MultiPeerVideoStage(
                         label = firstPeer.displayName,
                         isLocal = false,
                         targetSsrc = null,
-                        isSpeaking = firstPeer.userId in state.speakingUserIds
+                        isSpeaking = firstPeer.speaking
                     )
                 )
             }
@@ -718,7 +718,7 @@ fun PipCallOverlay(
                 RemoteVideoTileSurface(
                     targetSsrc = preferredSsrc,
                     label = peerName,
-                    isSpeaking = uid != null && uid in state.speakingUserIds,
+                    isSpeaking = uid != null && participants.any { it.userId == uid && it.speaking },
                     onClick = null,
                     onFullscreen = null,
                     modifier = Modifier.fillMaxSize()
@@ -736,7 +736,7 @@ fun PipCallOverlay(
                 )
             }
             else -> {
-                val activeSpeaker = participants.firstOrNull { it.userId in state.speakingUserIds }
+                val activeSpeaker = participants.firstOrNull { it.speaking }
                     ?: participants.firstOrNull { it.userId != state.currentUser?.id }
                     ?: participants.firstOrNull()
                 Column(
@@ -755,7 +755,7 @@ fun PipCallOverlay(
                                 .clip(CircleShape)
                                 .border(
                                     2.dp,
-                                    if (activeSpeaker.userId in state.speakingUserIds) palette.online else palette.blurple,
+                                    if (activeSpeaker.speaking) palette.online else palette.blurple,
                                     CircleShape
                                 )
                         )
