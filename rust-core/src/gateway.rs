@@ -623,6 +623,7 @@ async fn run_session(
                             }
                             "MESSAGE_CREATE"
                             | "MESSAGE_UPDATE"
+                            | "MESSAGE_ACK"
                             | "MESSAGE_DELETE"
                             | "MESSAGE_DELETE_BULK"
                             | "TYPING_START"
@@ -806,25 +807,32 @@ fn ready_sync(data: &serde_json::Value) -> serde_json::Value {
         .filter(|g| g["muted"].as_bool() == Some(true))
         .filter_map(|g| g["guild_id"].as_str())
         .collect();
+    let muted_channels: std::collections::HashSet<&str> = list(&data["user_guild_settings"])
+        .iter()
+        .flat_map(|g| list(&g["channel_overrides"]))
+        .filter(|o| o["muted"].as_bool() == Some(true))
+        .filter_map(|o| o["channel_id"].as_str())
+        .collect();
     let mut latest = std::collections::HashMap::new();
     for guild in list(&data["guilds"]) {
         let id = guild["id"].as_str().or_else(|| guild["properties"]["id"].as_str()).unwrap_or("");
         for c in list(&guild["channels"]) {
             if let Some(cid) = c["id"].as_str() {
-                latest.insert(cid, (snowflake(&c["last_message_id"]), muted.contains(&id)));
+                let quiet = muted.contains(&id) || muted_channels.contains(cid);
+                latest.insert(cid, (snowflake(&c["last_message_id"]), quiet, id));
             }
         }
     }
     for c in list(&data["private_channels"]) {
         if let Some(cid) = c["id"].as_str() {
-            latest.insert(cid, (snowflake(&c["last_message_id"]), false));
+            latest.insert(cid, (snowflake(&c["last_message_id"]), muted_channels.contains(cid), ""));
         }
     }
     let unread: Vec<&str> = list(&data["read_state"])
         .iter()
         .filter_map(|r| {
             let id = r["id"].as_str()?;
-            let (last, is_muted) = *latest.get(id)?;
+            let (last, is_muted, _) = *latest.get(id)?;
             let pinged = r["mention_count"].as_u64().unwrap_or(0) > 0;
             (pinged || (!is_muted && last > snowflake(&r["last_message_id"]))).then_some(id)
         })
@@ -834,6 +842,11 @@ fn ready_sync(data: &serde_json::Value) -> serde_json::Value {
         .filter(|r| r["mention_count"].as_u64().unwrap_or(0) > 0)
         .filter_map(|r| Some((r["id"].as_str()?.to_string(), r["mention_count"].clone())))
         .collect();
+    let unread_guilds: std::collections::HashSet<&str> = unread
+        .iter()
+        .filter_map(|id| latest.get(*id).map(|entry| entry.2))
+        .filter(|guild| !guild.is_empty())
+        .collect();
     let notify = list(&data["user_guild_settings"]);
-    serde_json::json!({ "unread": unread, "muted_guilds": muted, "mentions": mentions, "notify": notify })
+    serde_json::json!({ "unread": unread, "unread_guilds": unread_guilds, "muted_guilds": muted, "mentions": mentions, "notify": notify })
 }

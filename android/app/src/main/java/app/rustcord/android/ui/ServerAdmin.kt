@@ -127,6 +127,8 @@ fun AdminDialog(guildId: String) {
                         .put("enabled", true))
                 }) { Text("Add block rule") }
 
+                EmojiAdmin(guildId)
+
                 Text("Webhooks", style = MaterialTheme.typography.titleMedium)
                 OutlinedTextField(hookName, { hookName = it }, singleLine = true, label = { Text("New webhook name, then pick a channel") })
                 if (hookName.isNotBlank()) channels.forEach { ch ->

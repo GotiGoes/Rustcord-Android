@@ -6,7 +6,7 @@ plugins {
 
 // Bump this for every release; versionCode is derived from it, so it never
 // depends on the CI run number (which restarts in a new repo).
-val appVersion = "1.22.0"
+val appVersion = "1.25.0"
 val appVersionCode = appVersion.split(".").map { it.toInt() }
     .let { (major, minor, patch) -> major * 1_000_000 + minor * 1_000 + patch }
 

@@ -558,7 +558,13 @@ object DiscordParsers {
             badges = badges,
             guildNick = guildNick,
             guildRoleIds = guildRoleIds,
-            premiumSince = premiumSince
+            premiumSince = premiumSince,
+            mutualGuildIds = o.optJSONArray("mutual_guilds")?.let { a ->
+                (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.optString("id")?.takeIf { it.isNotBlank() } }
+            }.orEmpty(),
+            mutualFriends = o.optJSONArray("mutual_friends")?.let { a ->
+                (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let { parseUser(it) } }
+            }.orEmpty()
         )
     }
 
@@ -781,7 +787,9 @@ data class DiscordUserProfile(
     val badges: List<String> = emptyList(),
     val guildNick: String? = null,
     val guildRoleIds: List<String> = emptyList(),
-    val premiumSince: String? = null
+    val premiumSince: String? = null,
+    val mutualGuildIds: List<String> = emptyList(),
+    val mutualFriends: List<DiscordUser> = emptyList()
 ) {
     val bannerUrl: String?
         get() = bannerHash?.takeIf { it.isNotBlank() }?.let {

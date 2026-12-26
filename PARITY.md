@@ -3,6 +3,24 @@
 Compared against desktop RustCord's README and source. "Missing" means not found on Android; some
 items were checked only by searching the code, so verify before planning work on them.
 
+## Added in 1.25.0
+- Mark Unread
+- Jump to the exact message from search, pins and Inbox
+- Server tools: list, upload and delete emoji
+
+## Added in 1.24.0
+- Search filters: From, In, Date, Has, Pinned, Oldest first
+- Profiles: private user notes, mutual friends and mutual servers
+
+## Fixed in 1.23.1
+- Inbox unread count now matches the list; muted channels and servers are left out
+- Channels read on another device are cleared on the phone
+
+## Added in 1.23.0
+- Remind Me on messages, with notification and an Inbox Reminders tab
+- MessageLogger keeps up to 20 earlier versions of an edited message (in memory)
+- Mark All Read now tells Discord, for channels whose newest message ID is known
+
 ## Added in 1.22.0 (UI)
 - Animated server rail: circle to squircle, unread pill, mention badges (unread state only for
   servers whose channels have been loaded)
@@ -26,15 +44,11 @@ items were checked only by searching the code, so verify before planning work on
 
 ## Still missing
 Needs Rust core / JNI work:
-- User notes, mutual friends and servers in profiles
-- Search filters (the bridge takes only a text query)
-- Uploading server emoji; devices/sessions list
+- Devices/sessions list
 - Data needed by plugins: ShowTimeoutDuration, ForceOwnerCrown, StaffTag, ServerDetails,
   PlatformIndicators, MessageLatency, BetterNsfwTag, ShowHiddenChannels
 
 Kotlin only:
-- Inbox reminders
-- Full MessageLogger edit history (only one original is kept)
 - Vencord/BetterDiscord themes and QuickCSS
 - App languages (only English string resources)
 - CustomRPC, MusicRichPresence, RelationshipNotifier, BetterFolders, TypingTweaks

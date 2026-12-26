@@ -288,6 +288,13 @@ impl DiscordHttp {
                 } else {
                     content_parts.push(token);
                 }
+            } else if let Some(val) = lower.strip_prefix("min_id:") {
+                if val.chars().all(|c| c.is_ascii_digit()) && !val.is_empty() {
+                    params.push(format!("min_id={}", val));
+                }
+            } else if lower == "sort:oldest" {
+                params.push("sort_by=timestamp".to_string());
+                params.push("sort_order=asc".to_string());
             } else if let Some(val) = lower.strip_prefix("pinned:") {
                 if val == "true" || val == "false" {
                     params.push(format!("pinned={}", val));
@@ -591,7 +598,7 @@ impl DiscordHttp {
 
     /// For the server-joining screens, which build their own requests in Kotlin.
     pub async fn join_api(&self, method: &str, path: &str, body: &str) -> Result<Value> {
-        if !(path.starts_with("/guilds/") || path.starts_with("/discoverable-guilds") || path.starts_with("/channels/") || path.starts_with("/webhooks/") || path.starts_with("/users/@me/guilds/")) {
+        if !(path.starts_with("/guilds/") || path.starts_with("/discoverable-guilds") || path.starts_with("/channels/") || path.starts_with("/webhooks/") || path.starts_with("/users/@me/guilds/") || path.starts_with("/users/@me/notes/")) {
             return Err(anyhow!("Path not allowed"));
         }
         let method = Method::from_bytes(method.as_bytes())?;
@@ -777,7 +784,7 @@ impl DiscordHttp {
 
     pub async fn get_user_profile(&self, user_id: &str, guild_id: Option<&str>) -> Result<Value> {
         let mut path = format!(
-            "/users/{}/profile?with_mutual_guilds=false&with_mutual_friends=false",
+            "/users/{}/profile?with_mutual_guilds=true&with_mutual_friends=true",
             user_id
         );
         if let Some(gid) = guild_id.filter(|s| !s.is_empty()) {

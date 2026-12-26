@@ -70,6 +70,37 @@ object NotificationHelper {
         nm.notify(channelId.hashCode(), notif)
     }
 
+    fun showReminderNotification(context: Context, reminder: MessageReminder) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED
+        ) return
+        ensureChannel(context)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("open_channel_id", reminder.channelId)
+            reminder.guildId?.let { putExtra("open_guild_id", it) }
+        }
+        val pi = PendingIntent.getActivity(
+            context,
+            reminder.messageId.hashCode(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val body = "${reminder.authorName}: ${reminder.content}"
+        val notif = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_popup_reminder)
+            .setContentTitle("Reminder · #${reminder.channelName}")
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+        nm.notify("reminder:${reminder.messageId}", 0, notif)
+    }
+
     private const val CALL_CHANNEL_ID = "rustcord_calls"
     private const val CALL_NOTIF_ID = 9001
 

@@ -36,21 +36,23 @@ fun InboxSheet(
     onDismiss: () -> Unit,
     onJumpToChannel: (String, String?) -> Unit,
     onMarkAllRead: () -> Unit,
-    onRemoveBookmark: (String) -> Unit
+    onRemoveBookmark: (String) -> Unit,
+    onRemoveReminder: (String) -> Unit,
+    onJumpToMessage: (String, String?, String) -> Unit
 ) {
     val palette = LocalRustCordPalette.current
     val clipboard = LocalClipboardManager.current
     var selectedTab by remember { mutableIntStateOf(0) }
+    val unreadChannels: List<DiscordChannel> = remember(state.unreadChannelIds, state.dmChannels, state.guildChannels) {
+        state.unreadChannels
+    }
+
     val tabs = listOf(
         "Mentions (${state.mentionsInbox.size})",
-        "Unreads (${state.unreadChannelIds.size})",
-        "Bookmarks (${state.bookmarkedMessages.size})"
+        "Unreads (${unreadChannels.size})",
+        "Bookmarks (${state.bookmarkedMessages.size})",
+        "Reminders (${state.reminders.size})"
     )
-
-    val unreadChannels: List<DiscordChannel> = remember(state.unreadChannelIds, state.dmChannels, state.guildChannels) {
-        val all = state.dmChannels + state.guildChannels.values.flatten()
-        all.filter { it.id in state.unreadChannelIds }.distinctBy { it.id }
-    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -75,14 +77,15 @@ fun InboxSheet(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f)
                 )
-                if (state.unreadChannelIds.isNotEmpty() || state.mentionsInbox.isNotEmpty()) {
+                if (unreadChannels.isNotEmpty() || state.mentionsInbox.isNotEmpty()) {
                     TextButton(onClick = onMarkAllRead) {
                         Text("Mark All Read", color = palette.blurple, fontSize = 12.sp)
                     }
                 }
             }
 
-            TabRow(
+            ScrollableTabRow(
+                edgePadding = 0.dp,
                 selectedTabIndex = selectedTab,
                 containerColor = palette.sidebarBg,
                 contentColor = palette.blurple
@@ -120,7 +123,7 @@ fun InboxSheet(
                                     color = palette.chatBg,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable { onJumpToChannel(m.channelId, m.guildId) }
+                                        .clickable { onJumpToMessage(m.channelId, m.guildId, m.messageId) }
                                 ) {
                                     Column(modifier = Modifier.padding(12.dp)) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -202,6 +205,58 @@ fun InboxSheet(
                         }
                     }
                 }
+                3 -> {
+                    if (state.reminders.isEmpty()) {
+                        EmptyInboxPlaceholder("No reminders. Long-press any message and tap Remind Me.")
+                    } else {
+                        LazyColumn(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(bottom = 20.dp)
+                        ) {
+                            items(state.reminders, key = { it.messageId }) { r ->
+                                val due = r.remindAtMs <= System.currentTimeMillis()
+                                val time = formatLocalTimestamp(
+                                    java.time.Instant.ofEpochMilli(r.remindAtMs)
+                                        .atOffset(java.time.ZoneOffset.UTC).toString(),
+                                    state.use24HourTime
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = palette.chatBg,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onJumpToMessage(r.channelId, r.guildId, r.messageId) }
+                                ) {
+                                    Row(modifier = Modifier.padding(12.dp)) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                "${r.authorName} · #${r.channelName}",
+                                                color = palette.textPrimary,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 13.5.sp
+                                            )
+                                            Text(
+                                                r.content,
+                                                color = palette.textSecondary,
+                                                fontSize = 13.sp,
+                                                maxLines = 3,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                if (due) "Due · $time" else time,
+                                                color = if (due) palette.dnd else palette.textMuted,
+                                                fontSize = 11.sp
+                                            )
+                                        }
+                                        IconButton(onClick = { onRemoveReminder(r.messageId) }) {
+                                            Icon(Icons.Rounded.Close, contentDescription = "Remove reminder", tint = palette.textSecondary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 else -> {
                     if (state.bookmarkedMessages.isEmpty()) {
                         EmptyInboxPlaceholder("No saved bookmarks yet. Long-press any message and tap Bookmark.")
@@ -216,7 +271,7 @@ fun InboxSheet(
                                     color = palette.chatBg,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable { onJumpToChannel(b.channelId, b.guildId) }
+                                        .clickable { onJumpToMessage(b.channelId, b.guildId, b.messageId) }
                                 ) {
                                     Column(modifier = Modifier.padding(12.dp)) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -372,7 +427,7 @@ fun EmojiPickerSheet(
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = { Text("Search emojis (e.g. fire, rust, heart)…", color = palette.textMuted) },
+                placeholder = { Text("Search emojis", color = palette.textMuted, maxLines = 1) },
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = palette.textMuted) },
                 singleLine = true,
                 shape = RoundedCornerShape(12.dp),

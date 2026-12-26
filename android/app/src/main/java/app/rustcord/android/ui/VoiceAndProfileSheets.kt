@@ -963,7 +963,9 @@ fun UserProfileSheet(
     onKickMember: (String, String) -> Unit = { _, _ -> },
     onBanMember: (String, String) -> Unit = { _, _ -> },
     streamerMode: Boolean = false,
-    onToggleMemberRole: (guildId: String, userId: String, roleId: String, assigned: Boolean) -> Unit = { _, _, _, _ -> }
+    onToggleMemberRole: (guildId: String, userId: String, roleId: String, assigned: Boolean) -> Unit = { _, _, _, _ -> },
+    mutualServerNames: List<String> = emptyList(),
+    onOpenUser: (DiscordUser) -> Unit = {}
 ) {
     val palette = LocalRustCordPalette.current
     val clipboard = LocalClipboardManager.current
@@ -1154,6 +1156,11 @@ fun UserProfileSheet(
                             )
                         }
                     }
+                }
+
+                if (!isSelf && !streamerMode) {
+                    MutualsSection(mutualServerNames, profile?.mutualFriends.orEmpty(), onOpenUser)
+                    UserNoteSection(user.id)
                 }
 
                 // Server Roles

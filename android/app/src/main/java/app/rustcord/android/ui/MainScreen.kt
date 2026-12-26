@@ -126,6 +126,7 @@ fun MainScreen(
     }
     var reactionEmojiPickerTarget by remember { mutableStateOf<DiscordMessage?>(null) }
     var threadTargetMessage by remember { mutableStateOf<DiscordMessage?>(null) }
+    var reminderTarget by remember { mutableStateOf<DiscordMessage?>(null) }
     var selectedMessageForMenu by remember { mutableStateOf<DiscordMessage?>(null) }
     var rawJsonDialogMessage by remember { mutableStateOf<DiscordMessage?>(null) }
     var messagePendingDelete by remember { mutableStateOf<DiscordMessage?>(null) }
@@ -142,6 +143,10 @@ fun MainScreen(
         state.selectedChannel?.id?.let { cid ->
             if (state.editingMessage == null) channelDrafts[cid] = next
         }
+    }
+
+    LaunchedEffect(state.channelGuildId) {
+        state.channelGuildId?.let { viewModel.loadGuildData(it) }
     }
 
     LaunchedEffect(state.selectedChannel?.id) {
@@ -484,7 +489,7 @@ fun MainScreen(
                         }
                     },
                     actions = {
-                        if (state.selectedGuildId != null) {
+                        if (state.channelGuildId != null) {
                             IconButton(onClick = { viewModel.openSearchSheet() }) {
                                 Icon(Icons.Rounded.Search, contentDescription = "Search")
                             }
@@ -505,7 +510,8 @@ fun MainScreen(
                             }
                         }
                         Box {
-                            val hasUnread = state.mentionsInbox.isNotEmpty() || state.unreadChannelIds.isNotEmpty()
+                            val unreadCount = state.unreadChannels.size
+                            val hasUnread = state.mentionsInbox.isNotEmpty() || unreadCount > 0
                             IconButton(onClick = { showTopBarMenu = true }) {
                                 Box {
                                     Icon(Icons.Rounded.MoreVert, contentDescription = "More options")
@@ -536,7 +542,7 @@ fun MainScreen(
                                 DropdownMenuItem(
                                     leadingIcon = { Icon(Icons.Rounded.Inbox, contentDescription = null) },
                                     text = {
-                                        val count = state.mentionsInbox.size + state.unreadChannelIds.size
+                                        val count = state.mentionsInbox.size + unreadCount
                                         Text(
                                             if (count > 0) "Inbox ($count)" else "Inbox",
                                             color = LocalRustCordPalette.current.textPrimary
@@ -547,7 +553,7 @@ fun MainScreen(
                                         viewModel.openInboxSheet()
                                     }
                                 )
-                                if (state.selectedGuildId != null) {
+                                if (state.channelGuildId != null) {
                                     DropdownMenuItem(
                                         leadingIcon = { Icon(Icons.Rounded.Event, contentDescription = null) },
                                         text = { Text("Server Events", color = LocalRustCordPalette.current.textPrimary) },
@@ -786,11 +792,11 @@ fun MainScreen(
                                     }
                                 }
                             }
-                            val channelLookup = remember(state.activeChannels) {
-                                state.activeChannels.associate { it.id to it.displayName }
+                            val channelLookup = remember(state.channelGuildChannels) {
+                                state.channelGuildChannels.associate { it.id to it.displayName }
                             }
-                            val activeGuildRoles = state.selectedGuildId?.let { state.guildRoles[it] }.orEmpty()
-                            val activeMemberRoles = state.selectedGuildId?.let { state.memberRoleIds[it] }.orEmpty()
+                            val activeGuildRoles = state.channelGuildId?.let { state.guildRoles[it] }.orEmpty()
+                            val activeMemberRoles = state.channelGuildId?.let { state.memberRoleIds[it] }.orEmpty()
                             MessageFeed(
                                 channel = state.selectedChannel,
                                 currentUserId = state.currentUser?.id,
@@ -813,7 +819,10 @@ fun MainScreen(
                                 roleColorMode = state.roleColorMode,
                                 enabledPlugins = state.enabledPlugins,
                                 deletedMessageIds = state.deletedMessageIds,
-                                editedOriginals = state.editedOriginals,
+                                editHistory = state.editHistory,
+                                highlightMessageId = state.highlightMessageId,
+                                viewingHistory = state.viewingHistory,
+                                onJumpToPresent = { viewModel.refreshChannel() },
                                 friendNicknames = state.friendNicknames,
                                 inviteCache = state.inviteCache,
                                 joinedGuildIds = state.guilds.map { it.id }.toSet(),
@@ -965,8 +974,8 @@ fun MainScreen(
                                 }
                             }
                         } else if (prefix == '#' && state.selectedChannel.guildId != null) {
-                            val matchedChannels = remember(state.activeChannels, query) {
-                                state.activeChannels.filter {
+                            val matchedChannels = remember(state.channelGuildChannels, query) {
+                                state.channelGuildChannels.filter {
                                     !it.isCategory && (query.isEmpty() || it.displayName.lowercase().contains(query))
                                 }.take(8)
                             }
@@ -1198,11 +1207,11 @@ fun MainScreen(
                 } else {
                     null
                 }
-                val matchingSlashCommands = remember(slashQuery, state.selectedGuildId, state.guildSlashCommands) {
+                val matchingSlashCommands = remember(slashQuery, state.channelGuildId, state.guildSlashCommands) {
                     if (slashQuery == null) {
                         emptyList()
                     } else {
-                        val serverCmds = state.selectedGuildId?.let { state.guildSlashCommands[it] }.orEmpty()
+                        val serverCmds = state.channelGuildId?.let { state.guildSlashCommands[it] }.orEmpty()
                         (builtInSlashCommands + serverCmds)
                             .filter { it.name.lowercase().startsWith(slashQuery) || it.description.lowercase().contains(slashQuery) }
                             .take(6)
@@ -1740,7 +1749,7 @@ fun MainScreen(
                     viewModel.openForwardSheet(msg)
                     selectedMessageForMenu = null
                 }
-                if (state.selectedGuildId != null && state.selectedChannel?.isThread != true) {
+                if (state.channelGuildId != null && state.selectedChannel?.isThread != true) {
                     SheetActionRow(
                         Icons.Rounded.DynamicFeed,
                         "Start Thread"
@@ -1754,6 +1763,14 @@ fun MainScreen(
                     if (isBookmarked) "Remove Bookmark" else "Bookmark Message"
                 ) {
                     viewModel.toggleBookmark(msg)
+                    selectedMessageForMenu = null
+                }
+                SheetActionRow(Icons.Rounded.MarkChatUnread, "Mark Unread") {
+                    viewModel.markUnread(msg)
+                    selectedMessageForMenu = null
+                }
+                SheetActionRow(Icons.Rounded.Alarm, "Remind Me") {
+                    reminderTarget = msg
                     selectedMessageForMenu = null
                 }
                 SheetActionRow(
@@ -1779,6 +1796,16 @@ fun MainScreen(
                 }
             }
         }
+    }
+
+    reminderTarget?.let { target ->
+        ReminderDialog(
+            onDismiss = { reminderTarget = null },
+            onPick = { atMs ->
+                viewModel.setReminder(target, atMs)
+                reminderTarget = null
+            }
+        )
     }
 
     // Pinned messages sheet
@@ -1808,7 +1835,10 @@ fun MainScreen(
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = LocalRustCordPalette.current.chatBg,
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    viewModel.closePinnedMessages()
+                                    viewModel.jumpToMessage(pin.channelId, state.channelGuildId, pin.id)
+                                }
                             ) {
                                 Column(modifier = Modifier.padding(12.dp)) {
                                     Text(
@@ -1836,6 +1866,7 @@ fun MainScreen(
     // Server Search Sheet
     if (state.showSearchSheet) {
         var searchQuery by remember { mutableStateOf("") }
+        var searchFilters by remember(state.channelGuildId) { mutableStateOf(SearchFilterState()) }
         ModalBottomSheet(
             onDismissRequest = { viewModel.closeSearchSheet() },
             containerColor = LocalRustCordPalette.current.sidebarBg
@@ -1857,41 +1888,19 @@ fun MainScreen(
                     )
                     Spacer(Modifier.width(8.dp))
                     FilledIconButton(
-                        onClick = { viewModel.searchMessages(searchQuery) },
-                        enabled = searchQuery.isNotBlank() && !state.isSearching,
+                        onClick = { viewModel.searchMessages(searchFilters.toQuery(searchQuery)) },
+                        enabled = searchFilters.toQuery(searchQuery).isNotBlank() && !state.isSearching,
                         colors = IconButtonDefaults.filledIconButtonColors(containerColor = LocalRustCordPalette.current.blurple)
                     ) {
                         Icon(Icons.Rounded.Search, contentDescription = "Run search", tint = Color.White)
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                val filterChips = remember(state.selectedChannel?.id, state.currentUser?.id) {
-                    buildList {
-                        add("has:image" to "has:image")
-                        add("has:file" to "has:file")
-                        add("has:link" to "has:link")
-                        add("has:video" to "has:video")
-                        add("pinned" to "pinned:true")
-                        state.selectedChannel?.id?.let { cid -> add("in:this channel" to "in:$cid") }
-                        state.currentUser?.id?.let { uid -> add("from:me" to "from:$uid") }
-                    }
-                }
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(filterChips) { (label, token) ->
-                        val active = searchQuery.contains(token, ignoreCase = true)
-                        FilterChip(
-                            selected = active,
-                            onClick = {
-                                searchQuery = if (active) {
-                                    searchQuery.replace(token, "", ignoreCase = true).replace(Regex("\\s+"), " ").trim()
-                                } else {
-                                    (searchQuery.trim() + " " + token).trim()
-                                }
-                            },
-                            label = { Text(label, fontSize = 11.5.sp) }
-                        )
-                    }
-                }
+                SearchFilters(
+                    state = state,
+                    selected = searchFilters,
+                    onChange = { searchFilters = it }
+                )
                 Spacer(Modifier.height(12.dp))
                 when {
                     state.isSearching -> {
@@ -1911,7 +1920,10 @@ fun MainScreen(
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
                                     color = LocalRustCordPalette.current.chatBg,
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier.fillMaxWidth().clickable {
+                                        viewModel.closeSearchSheet()
+                                        viewModel.jumpToMessage(hit.channelId, state.channelGuildId, hit.id)
+                                    }
                                 ) {
                                     Column(modifier = Modifier.padding(12.dp)) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2133,7 +2145,10 @@ fun MainScreen(
             onMessageUser = { viewModel.startDmWithUser(it) },
             onMentionUser = { u -> appendToComposer("<@${u.id}> ") },
             profile = state.inspectedProfile,
-            guildId = state.selectedGuildId,
+            guildId = state.channelGuildId,
+            mutualServerNames = state.inspectedProfile?.mutualGuildIds.orEmpty()
+                .mapNotNull { id -> state.guilds.firstOrNull { it.id == id }?.name },
+            onOpenUser = { viewModel.inspectUser(it) },
             currentUserId = state.currentUser?.id,
             localFriendNick = state.friendNicknames[profileUser.id].orEmpty(),
             onSaveFriendNick = { nick -> viewModel.setFriendNickname(profileUser.id, nick) },
@@ -2142,7 +2157,7 @@ fun MainScreen(
             onKickMember = { gid, uid -> viewModel.kickMember(gid, uid) },
             onBanMember = { gid, uid -> viewModel.banMember(gid, uid) },
             isLoadingProfile = state.isLoadingProfile,
-            guildRoles = state.selectedGuildId?.let { state.guildRoles[it] }.orEmpty(),
+            guildRoles = state.channelGuildId?.let { state.guildRoles[it] }.orEmpty(),
             streamerMode = state.streamerMode,
             onToggleMemberRole = { gid, uid, rid, assigned -> viewModel.toggleMemberRole(gid, uid, rid, assigned) }
         )
@@ -2173,7 +2188,12 @@ fun MainScreen(
             onDismiss = { viewModel.closeInboxSheet() },
             onJumpToChannel = { cid, gid -> viewModel.jumpToChannelById(cid, gid) },
             onMarkAllRead = { viewModel.markAllChannelsRead() },
-            onRemoveBookmark = { mid -> viewModel.removeBookmark(mid) }
+            onRemoveBookmark = { mid -> viewModel.removeBookmark(mid) },
+            onRemoveReminder = { mid -> viewModel.removeReminder(mid) },
+            onJumpToMessage = { cid, gid, mid ->
+                viewModel.closeInboxSheet()
+                viewModel.jumpToMessage(cid, gid, mid)
+            }
         )
     }
 
@@ -2273,11 +2293,11 @@ fun MainScreen(
     }
 
     if (showComposerEmojiPicker && state.selectedChannel != null) {
-        LaunchedEffect(state.selectedGuildId) { state.selectedGuildId?.let { viewModel.loadGuildEmojis(it) } }
+        LaunchedEffect(state.channelGuildId) { state.channelGuildId?.let { viewModel.loadGuildEmojis(it) } }
         EmojiPickerSheet(
             title = "Insert Emoji",
             recentEmojis = state.recentEmojis,
-            customEmojis = state.selectedGuildId?.let { state.guildEmojis[it] }.orEmpty(),
+            customEmojis = state.channelGuildId?.let { state.guildEmojis[it] }.orEmpty(),
             onSelectEmoji = { em ->
                 composerText += em
                 if (state.editingMessage == null) channelDrafts[state.selectedChannel.id] = composerText
@@ -2288,11 +2308,11 @@ fun MainScreen(
     }
 
     reactionEmojiPickerTarget?.let { targetMsg ->
-        LaunchedEffect(state.selectedGuildId) { state.selectedGuildId?.let { viewModel.loadGuildEmojis(it) } }
+        LaunchedEffect(state.channelGuildId) { state.channelGuildId?.let { viewModel.loadGuildEmojis(it) } }
         EmojiPickerSheet(
             title = "Add Reaction",
             recentEmojis = state.recentEmojis,
-            customEmojis = state.selectedGuildId?.let { state.guildEmojis[it] }.orEmpty(),
+            customEmojis = state.channelGuildId?.let { state.guildEmojis[it] }.orEmpty(),
             onSelectEmoji = { em ->
                 viewModel.recordEmojiUsed(em)
                 val alreadyMine = targetMsg.reactions.any { it.emojiName == em && it.me }
@@ -2330,7 +2350,7 @@ fun MainScreen(
     }
 
     if (state.showStickerPickerSheet) {
-        val currentStickers = state.selectedGuildId?.let { state.guildStickers[it] }.orEmpty()
+        val currentStickers = state.channelGuildId?.let { state.guildStickers[it] }.orEmpty()
         // Without full Nitro, Discord rejects other servers' stickers (and all of them in DMs).
         val allStickers = if (state.currentUser?.premiumType == 2) {
             state.guildStickers.values.flatten().distinctBy { it.id }
@@ -2405,18 +2425,18 @@ fun MainScreen(
     }
 
     // Phase 13 Sheets: Server Scheduled Events & Slash Command Builder
-    if (state.showServerEventsSheet && state.selectedGuildId != null) {
-        val gName = state.guilds.firstOrNull { it.id == state.selectedGuildId }?.name ?: "Server"
+    if (state.showServerEventsSheet && state.channelGuildId != null) {
+        val gName = state.guilds.firstOrNull { it.id == state.channelGuildId }?.name ?: "Server"
         ServerEventsSheet(
             guildName = gName,
-            events = state.guildScheduledEvents[state.selectedGuildId].orEmpty(),
+            events = state.guildScheduledEvents[state.channelGuildId].orEmpty(),
             isLoading = state.isLoadingEvents,
             onDismiss = { viewModel.closeServerEventsSheet() }
         )
     }
 
     if (state.showSlashBuilderSheet) {
-        val cmds = state.selectedGuildId?.let { state.guildSlashCommands[it] }.orEmpty()
+        val cmds = state.channelGuildId?.let { state.guildSlashCommands[it] }.orEmpty()
         SlashCommandBuilderSheet(
             commands = cmds,
             onInsertCommand = { cmdText ->
@@ -3072,7 +3092,10 @@ private fun MessageFeed(
     roleColorMode: String = "name",
     enabledPlugins: Set<String> = emptySet(),
     deletedMessageIds: Set<String> = emptySet(),
-    editedOriginals: Map<String, String> = emptyMap(),
+    editHistory: Map<String, List<String>> = emptyMap(),
+    highlightMessageId: String? = null,
+    viewingHistory: Boolean = false,
+    onJumpToPresent: () -> Unit = {},
     friendNicknames: Map<String, String> = emptyMap(),
     inviteCache: Map<String, DiscordInviteInfo> = emptyMap(),
     joinedGuildIds: Set<String> = emptySet(),
@@ -3099,9 +3122,9 @@ private fun MessageFeed(
         }
     }
 
-    var prevSize by remember(channelId) { mutableIntStateOf(0) }
-    var prevFirstId by remember(channelId) { mutableStateOf<String?>(null) }
-    var prevLastId by remember(channelId) { mutableStateOf<String?>(null) }
+    var prevSize by remember(channelId, highlightMessageId) { mutableIntStateOf(0) }
+    var prevFirstId by remember(channelId, highlightMessageId) { mutableStateOf<String?>(null) }
+    var prevLastId by remember(channelId, highlightMessageId) { mutableStateOf<String?>(null) }
 
     // Preserve scroll position when older messages are prepended, jump to bottom on initial load
     LaunchedEffect(channelId, messages.size, messages.firstOrNull()?.id, messages.lastOrNull()?.id) {
@@ -3110,7 +3133,9 @@ private fun MessageFeed(
         when {
             messages.isEmpty() -> {}
             prevSize == 0 -> {
-                listState.scrollToItem(messages.size)
+                val target = messages.indexOfFirst { it.id == highlightMessageId }
+                // +1 skips the "load older" row.
+                listState.scrollToItem(if (target >= 0) target + 1 else messages.size)
             }
             messages.size > prevSize && currFirst != prevFirstId && currLast == prevLastId -> {
                 val prepended = messages.size - prevSize
@@ -3196,6 +3221,11 @@ private fun MessageFeed(
             } else {
                 null
             }
+            Box(
+                modifier = if (msg.id == highlightMessageId) {
+                    Modifier.background(LocalRustCordPalette.current.blurple.copy(alpha = 0.16f))
+                } else Modifier
+            ) {
             MessageRow(
                 message = msg,
                 currentUserId = currentUserId,
@@ -3217,7 +3247,7 @@ private fun MessageFeed(
                 onReply = { onReplyMessage(msg) },
                 onAddReaction = { onAddReactionTo(msg) },
                 isDeletedLogged = msg.id in deletedMessageIds,
-                editedOriginalText = editedOriginals[msg.id],
+                previousVersions = editHistory[msg.id].orEmpty(),
                 friendNicknames = friendNicknames,
                 inviteCache = inviteCache,
                 joinedGuildIds = joinedGuildIds,
@@ -3230,9 +3260,15 @@ private fun MessageFeed(
                 onVideoClick = onVideoClick,
                 onUserClick = onUserClick
             )
+            }
         }
     }
-        if (showJumpToBottom) {
+        if (viewingHistory) {
+            Button(
+                onClick = onJumpToPresent,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(10.dp)
+            ) { Text("Viewing older messages · Jump to present", fontSize = 12.sp) }
+        } else if (showJumpToBottom) {
             SmallFloatingActionButton(
                 onClick = { scope.launch { listState.animateScrollToItem(messages.size) } },
                 containerColor = LocalRustCordPalette.current.sidebarBg,
@@ -3288,7 +3324,7 @@ private fun MessageRow(
     roleColorMode: String = "name",
     enabledPlugins: Set<String> = emptySet(),
     isDeletedLogged: Boolean = false,
-    editedOriginalText: String? = null,
+    previousVersions: List<String> = emptyList(),
     friendNicknames: Map<String, String> = emptyMap(),
     inviteCache: Map<String, DiscordInviteInfo> = emptyMap(),
     joinedGuildIds: Set<String> = emptySet(),
@@ -3468,15 +3504,25 @@ private fun MessageRow(
                     }
                 }
 
-                editedOriginalText?.let { orig ->
+                if (previousVersions.isNotEmpty()) {
+                    var expanded by remember(message.id) { mutableStateOf(false) }
+                    val count = previousVersions.size
                     Text(
-                        text = "Original: $orig",
+                        text = if (expanded) {
+                            previousVersions.joinToString("\n") { "• $it" }
+                        } else if (count == 1) {
+                            "Original: ${previousVersions.first()}"
+                        } else {
+                            "$count earlier versions · tap to show"
+                        },
                         color = LocalRustCordPalette.current.textMuted,
                         fontSize = 11.sp,
                         fontStyle = FontStyle.Italic,
-                        maxLines = 2,
+                        maxLines = if (expanded) Int.MAX_VALUE else 2,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 1.dp, bottom = 2.dp)
+                        modifier = Modifier
+                            .clickable { expanded = !expanded }
+                            .padding(top = 1.dp, bottom = 2.dp)
                     )
                 }
 
