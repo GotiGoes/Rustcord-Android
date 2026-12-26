@@ -58,8 +58,27 @@ import kotlinx.coroutines.withContext
 fun MainScreen(
     state: RustCordUiState,
     viewModel: RustCordViewModel,
+    isInPipMode: Boolean = false,
     onOpenSettings: () -> Unit
 ) {
+    if (isInPipMode && state.activeVoiceChannel != null) {
+        PipCallOverlay(
+            state = state,
+            onAttachCameraPreview = { surface -> viewModel.attachCameraPreviewSurface(surface) }
+        )
+        return
+    }
+    state.voiceFullscreenTarget?.let { fsTarget ->
+        FullscreenVideoViewer(
+            targetKey = fsTarget,
+            state = state,
+            onAttachCameraPreview = { surface -> viewModel.attachCameraPreviewSurface(surface) },
+            onToggleMute = { viewModel.toggleVoiceMute() },
+            onFlipCamera = { viewModel.flipVoiceCamera() },
+            onClose = { viewModel.openFullscreenVideo(null) }
+        )
+        return
+    }
     val palette = LocalRustCordPalette.current
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -1947,7 +1966,15 @@ fun MainScreen(
             },
             onToggleNoiseSuppression = { viewModel.setVoiceNoiseSuppression(it) },
             onToggleEchoCancellation = { viewModel.setVoiceEchoCancellation(it) },
-            onToggleAutoGain = { viewModel.setVoiceAutoGainControl(it) }
+            onToggleAutoGain = { viewModel.setVoiceAutoGainControl(it) },
+            onSelectSpotlight = { viewModel.setVoiceSpotlight(it) },
+            onOpenFullscreen = {
+                viewModel.closeVoiceSheet()
+                viewModel.openFullscreenVideo(it)
+            },
+            onRaiseStageHand = { viewModel.raiseStageHand() },
+            onLowerStageHand = { viewModel.lowerStageHand() },
+            onMoveStageToAudience = { viewModel.moveStageToAudience() }
         )
     }
 

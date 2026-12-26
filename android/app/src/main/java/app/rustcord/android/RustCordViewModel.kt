@@ -5,6 +5,9 @@ import androidx.compose.runtime.mutableStateMapOf
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import android.content.Intent
+import android.media.Ringtone
+import android.media.RingtoneManager
+import android.os.Build
 import android.view.Surface
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
@@ -118,6 +121,11 @@ data class RustCordUiState(
     val voiceVideoQuality: VideoQualityPreset = VideoQualityPreset.HD_720P,
     val voiceVideoTxFrames: Long = 0L,
     val voiceCameraAspectRatio: Float = 3f / 4f,
+    val voiceAvailableRoutes: Set<AudioOutputRoute> = setOf(AudioOutputRoute.SPEAKER, AudioOutputRoute.EARPIECE),
+    val voiceVideoSsrcToUser: Map<Int, String> = emptyMap(),
+    val voiceActiveVideoSsrcs: List<Int> = emptyList(),
+    val voiceSpotlightTarget: String? = null,
+    val voiceFullscreenTarget: String? = null,
     val voiceActiveStreamKey: String? = null,
     val voiceParticipants: Map<String, List<VoiceParticipant>> = emptyMap(),
     val showVoiceSheet: Boolean = false,
@@ -201,7 +209,14 @@ data class RustCordUiState(
 
 class RustCordViewModel(application: Application) : AndroidViewModel(application) {
     private val storage = TokenStorage(application)
-    private val voiceAudioEngine = VoiceAudioEngine(application) { err -> reportError(err) }
+    private var incomingRingtone: Ringtone? = null
+    private val voiceAudioEngine = VoiceAudioEngine(
+        context = application,
+        onError = { err -> reportError(err) },
+        onAvailableRoutesChanged = { routes, activeRoute ->
+            _state.update { it.copy(voiceAvailableRoutes = routes, voiceOutputRoute = activeRoute) }
+        }
+    )
     private val videoStreamEngine = VideoStreamEngine(
         context = application,
         onStats = { frames -> _state.update { it.copy(voiceVideoTxFrames = frames) } },
@@ -398,6 +413,10 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
             storage.isEchoCancellationEnabled(),
             storage.isAutoGainControlEnabled()
         )
+        _state.update { it.copy(voiceAvailableRoutes = voiceAudioEngine.getAvailableOutputRoutes()) }
+        RemoteVideoHub.onActiveSsrcsChanged = { ssrcs ->
+            _state.update { it.copy(voiceActiveVideoSsrcs = ssrcs) }
+        }
         viewModelScope.launch {
             _state.map { Triple(it.currentUser?.id, it.scheduledMessages, it.queuedOutboxMessages) }
                 .distinctUntilChanged()
@@ -457,6 +476,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         dataLoaded = false
         hasConnectedOnce = false
         lastTypingSentMs = 0L
+        stopIncomingRingtone()
         voiceAudioEngine.stop()
         videoStreamEngine.stop()
         VoiceForegroundService.stop(getApplication())
@@ -571,6 +591,7 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         pendingNotificationTarget = null
         hasConnectedOnce = false
         lastTypingSentMs = 0L
+        stopIncomingRingtone()
         voiceAudioEngine.stop()
         videoStreamEngine.stop()
         VoiceForegroundService.stop(getApplication())
@@ -2702,9 +2723,31 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun startIncomingRingtone() {
+        val cur = _state.value
+        if (cur.streamerMode || cur.presenceStatus == "dnd") return
+        stopIncomingRingtone()
+        runCatching {
+            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            val rt = RingtoneManager.getRingtone(getApplication(), uri)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                rt?.isLooping = true
+            }
+            rt?.play()
+            incomingRingtone = rt
+        }
+    }
+
+    private fun stopIncomingRingtone() {
+        runCatching { incomingRingtone?.stop() }
+        incomingRingtone = null
+        NotificationHelper.cancelIncomingCallNotification(getApplication())
+    }
+
     fun acceptIncomingCall() {
         val call = _state.value.incomingCall ?: return
-        _state.update { it.copy(incomingCall = null) }
+        stopIncomingRingtone()
+        _state.update { it.copy(incomingCall = null, showVoiceSheet = true) }
         val dm = _state.value.dmChannels.firstOrNull { it.id == call.channelId }
             ?: DiscordChannel(id = call.channelId, type = 1, name = call.callerName)
         joinVoiceChannel(dm)
@@ -2712,9 +2755,48 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
 
     fun declineIncomingCall() {
         val call = _state.value.incomingCall ?: return
+        stopIncomingRingtone()
         _state.update { it.copy(incomingCall = null) }
         viewModelScope.launch {
             RustCordBridge.stopRingingDmCall(call.channelId)
+        }
+    }
+
+    fun setVoiceSpotlight(target: String?) {
+        _state.update { it.copy(voiceSpotlightTarget = target) }
+    }
+
+    fun openFullscreenVideo(target: String?) {
+        _state.update { it.copy(voiceFullscreenTarget = target) }
+    }
+
+    fun raiseStageHand() {
+        val ch = _state.value.activeVoiceChannel ?: return
+        val gid = ch.guildId ?: return
+        viewModelScope.launch {
+            RustCordBridge.updateStageVoiceState(gid, ch.id, requestToSpeak = true, suppress = null)
+                .onSuccess { showToast("Raised hand to speak on stage") }
+                .onFailure { reportError("Stage request failed: ${it.message}") }
+        }
+    }
+
+    fun lowerStageHand() {
+        val ch = _state.value.activeVoiceChannel ?: return
+        val gid = ch.guildId ?: return
+        viewModelScope.launch {
+            RustCordBridge.updateStageVoiceState(gid, ch.id, requestToSpeak = false, suppress = null)
+                .onSuccess { showToast("Lowered hand") }
+                .onFailure { reportError("Stage update failed: ${it.message}") }
+        }
+    }
+
+    fun moveStageToAudience() {
+        val ch = _state.value.activeVoiceChannel ?: return
+        val gid = ch.guildId ?: return
+        viewModelScope.launch {
+            RustCordBridge.updateStageVoiceState(gid, ch.id, requestToSpeak = false, suppress = true)
+                .onSuccess { showToast("Moved to stage audience") }
+                .onFailure { reportError("Stage update failed: ${it.message}") }
         }
     }
 
@@ -3352,11 +3434,15 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                         voiceCameraEnabled = if (dropped) false else it.voiceCameraEnabled,
                         voiceScreenShareEnabled = if (dropped) false else it.voiceScreenShareEnabled,
                         voiceActiveStreamKey = if (dropped) null else it.voiceActiveStreamKey,
+                        voiceVideoSsrcToUser = if (dropped) emptyMap() else it.voiceVideoSsrcToUser,
+                        voiceActiveVideoSsrcs = if (dropped) emptyList() else it.voiceActiveVideoSsrcs,
+                        voiceSpotlightTarget = if (dropped) null else it.voiceSpotlightTarget,
+                        voiceFullscreenTarget = if (dropped) null else it.voiceFullscreenTarget,
                         errorMessage = if (st == VoiceStatus.ERROR) payload.optString("reason", "Voice connection failed") else it.errorMessage
                     )
                 }
             }
-            "CALL_CREATE" -> {
+            "CALL_CREATE", "CALL_UPDATE" -> {
                 val cid = payload.optString("channel_id")
                 val ringing = payload.optJSONArray("ringing")
                 val myId = _state.value.currentUser?.id
@@ -3372,21 +3458,48 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                 if (cid.isNotBlank() && isRingingMe && _state.value.activeVoiceChannel?.id != cid) {
                     val dm = _state.value.dmChannels.firstOrNull { it.id == cid }
                     val caller = dm?.recipients?.firstOrNull()
+                    val callerLabel = dm?.displayName ?: caller?.displayName ?: "Direct Call"
+                    val wasAlreadyRinging = _state.value.incomingCall?.channelId == cid
                     _state.update { s ->
                         s.copy(
                             incomingCall = IncomingDmCall(
                                 channelId = cid,
-                                callerName = dm?.displayName ?: caller?.displayName ?: "Direct Call",
+                                callerName = callerLabel,
                                 callerAvatarUrl = caller?.avatarUrl
                             )
                         )
                     }
+                    if (!wasAlreadyRinging) {
+                        startIncomingRingtone()
+                        if (!isAppInForeground && _state.value.notificationsEnabled) {
+                            NotificationHelper.showIncomingCallNotification(getApplication(), cid, callerLabel)
+                        }
+                    }
+                } else if (cid.isNotBlank() && !isRingingMe && _state.value.incomingCall?.channelId == cid) {
+                    stopIncomingRingtone()
+                    _state.update { it.copy(incomingCall = null) }
                 }
             }
             "CALL_DELETE" -> {
                 val cid = payload.optString("channel_id")
                 if (cid.isNotBlank() && _state.value.incomingCall?.channelId == cid) {
+                    stopIncomingRingtone()
                     _state.update { it.copy(incomingCall = null) }
+                }
+            }
+            "VOICE_VIDEO_SSRC" -> {
+                val uid = payload.optString("user_id")
+                val ssrc = payload.optLong("ssrc", 0L).toInt()
+                if (uid.isNotBlank()) {
+                    _state.update { cur ->
+                        val next = cur.voiceVideoSsrcToUser.toMutableMap()
+                        if (ssrc == 0) {
+                            next.entries.removeIf { it.value == uid }
+                        } else {
+                            next[ssrc] = uid
+                        }
+                        cur.copy(voiceVideoSsrcToUser = next)
+                    }
                 }
             }
             "VOICE_STATE_UPDATE" -> {
@@ -3397,6 +3510,10 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                 val selfDeaf = payload.optBoolean("self_deaf", false) || payload.optBoolean("deaf", false)
                 val selfVideo = payload.optBoolean("self_video", false)
                 val selfStream = payload.optBoolean("self_stream", false)
+                val suppress = payload.optBoolean("suppress", false)
+                val rtsTs = if (payload.has("request_to_speak_timestamp") && !payload.isNull("request_to_speak_timestamp")) {
+                    payload.optString("request_to_speak_timestamp").takeIf { it.isNotBlank() }
+                } else null
                 val memberUser = payload.optJSONObject("member")?.optJSONObject("user")?.let { DiscordParsers.parseUser(it) }
                 rememberUser(memberUser)
                 val knownUser = memberUser
@@ -3418,7 +3535,9 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                             selfMute = selfMute,
                             selfDeaf = selfDeaf,
                             selfVideo = selfVideo,
-                            selfStream = selfStream
+                            selfStream = selfStream,
+                            suppress = suppress,
+                            requestToSpeakTimestamp = rtsTs
                         )
                         val existing = nextMap[cid].orEmpty()
                         nextMap[cid] = existing + participant
@@ -3564,6 +3683,8 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         videoStreamEngine.stop()
         voiceAudioEngine.stop()
         VoiceForegroundService.stop(getApplication())
+        stopIncomingRingtone()
+        RemoteVideoHub.onActiveSsrcsChanged = null
         VoiceForegroundService.unregisterCallbacks(this)
         scheduledJobs.values.forEach { it.cancel() }
         scheduledJobs.clear()

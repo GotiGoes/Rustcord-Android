@@ -243,11 +243,25 @@ fun VoiceRoomSheet(
     onEnterPip: () -> Unit = {},
     onToggleNoiseSuppression: (Boolean) -> Unit = {},
     onToggleEchoCancellation: (Boolean) -> Unit = {},
-    onToggleAutoGain: (Boolean) -> Unit = {}
+    onToggleAutoGain: (Boolean) -> Unit = {},
+    onSelectSpotlight: (String?) -> Unit = {},
+    onOpenFullscreen: (String) -> Unit = {},
+    onRaiseStageHand: () -> Unit = {},
+    onLowerStageHand: () -> Unit = {},
+    onMoveStageToAudience: () -> Unit = {}
 ) {
     val ch = state.activeVoiceChannel ?: return
     val palette = LocalRustCordPalette.current
-    val participants = state.voiceParticipants[ch.id].orEmpty()
+    val rawParticipants = state.voiceParticipants[ch.id].orEmpty()
+    val participants = if (ch.isStage) {
+        rawParticipants.sortedWith(
+            compareBy<VoiceParticipant> { it.suppress }
+                .thenBy { it.requestToSpeakTimestamp.isNullOrBlank() }
+                .thenBy { it.displayName.lowercase() }
+        )
+    } else {
+        rawParticipants
+    }
     var expandedUserId by remember { mutableStateOf<String?>(null) }
 
     ModalBottomSheet(
@@ -348,8 +362,17 @@ fun VoiceRoomSheet(
                     onClick = { onSelectOutputRoute(AudioOutputRoute.EARPIECE) },
                     modifier = Modifier.weight(1f)
                 )
+                if (AudioOutputRoute.WIRED in state.voiceAvailableRoutes || state.voiceOutputRoute == AudioOutputRoute.WIRED) {
+                    AudioRouteChip(
+                        label = "Wired",
+                        icon = Icons.Rounded.Headphones,
+                        selected = state.voiceOutputRoute == AudioOutputRoute.WIRED,
+                        onClick = { onSelectOutputRoute(AudioOutputRoute.WIRED) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
                 AudioRouteChip(
-                    label = "Bluetooth",
+                    label = if (AudioOutputRoute.BLUETOOTH in state.voiceAvailableRoutes) "BT •" else "Bluetooth",
                     icon = Icons.Rounded.BluetoothAudio,
                     selected = state.voiceOutputRoute == AudioOutputRoute.BLUETOOTH,
                     onClick = { onSelectOutputRoute(AudioOutputRoute.BLUETOOTH) },
@@ -439,8 +462,73 @@ fun VoiceRoomSheet(
                 it.userId != state.currentUser?.id && (it.selfStream || it.selfVideo)
             }
 
-            // Live Video / Screen Share Stage (H.264 Hardware Codec)
-            if (state.voiceCameraEnabled || state.voiceScreenShareEnabled || remoteVideoPeers.isNotEmpty()) {
+            // Stage Channel Controls (Speakers vs. Audience + Raise/Lower Hand)
+            if (ch.isStage) {
+                val me = participants.firstOrNull { it.userId == state.currentUser?.id }
+                val isSuppressed = me?.suppress ?: true
+                val handRaised = !me?.requestToSpeakTimestamp.isNullOrBlank()
+                val speakersCount = participants.count { !it.suppress }
+                val audienceCount = participants.count { it.suppress }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = palette.blurple.copy(alpha = 0.14f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Stage • $speakersCount speaking • $audienceCount listening",
+                                color = palette.textPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = when {
+                                    !isSuppressed -> "You are currently on stage speaking"
+                                    handRaised -> "Hand raised — waiting for host invite"
+                                    else -> "Listening in audience"
+                                },
+                                color = palette.textMuted,
+                                fontSize = 11.sp
+                            )
+                        }
+                        if (!isSuppressed) {
+                            OutlinedButton(
+                                onClick = onMoveStageToAudience,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text("Leave Stage", fontSize = 11.sp)
+                            }
+                        } else if (handRaised) {
+                            OutlinedButton(
+                                onClick = onLowerStageHand,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text("Lower Hand", fontSize = 11.sp)
+                            }
+                        } else {
+                            Button(
+                                onClick = onRaiseStageHand,
+                                colors = ButtonDefaults.buttonColors(containerColor = palette.blurple),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Icon(Icons.Rounded.PanTool, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Raise Hand", fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Live Video / Screen Share Stage (Multi-Peer 2x2 Grid + Spotlight + Fullscreen Zoom)
+            if (state.voiceCameraEnabled || state.voiceScreenShareEnabled || remoteVideoPeers.isNotEmpty() || state.voiceActiveVideoSsrcs.isNotEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = Color(0xFF0E1015),
@@ -449,190 +537,15 @@ fun VoiceRoomSheet(
                         .padding(bottom = 10.dp)
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        BoxWithConstraints(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(220.dp)
-                                .background(Color(0xFF12141B))
-                        ) {
-                            val stageAspect = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else 16f / 9f
-                            fun fitSurfaceModifier(videoAspect: Float): Modifier {
-                                val safeAspect = videoAspect.coerceIn(0.4f, 3.0f)
-                                return if (safeAspect > stageAspect) {
-                                    Modifier.width(maxWidth).height((maxWidth.value / safeAspect).dp)
-                                } else {
-                                    Modifier.height(maxHeight).width((maxHeight.value * safeAspect).dp)
-                                }
-                            }
-                            when {
-                                state.voiceCameraEnabled -> {
-                                    AndroidView(
-                                        factory = { ctx ->
-                                            SurfaceView(ctx).apply {
-                                                holder.addCallback(object : SurfaceHolder.Callback {
-                                                    override fun surfaceCreated(holder: SurfaceHolder) {
-                                                        onAttachCameraPreview(holder.surface)
-                                                    }
-                                                    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
-                                                    override fun surfaceDestroyed(holder: SurfaceHolder) {
-                                                        onAttachCameraPreview(null)
-                                                    }
-                                                })
-                                            }
-                                        },
-                                        modifier = fitSurfaceModifier(state.voiceCameraAspectRatio)
-                                    )
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = Color(0xBB000000),
-                                        modifier = Modifier
-                                            .align(Alignment.TopStart)
-                                            .padding(8.dp)
-                                    ) {
-                                        Text(
-                                            text = "CAM • H.264 ${state.voiceVideoQuality.label} • ${state.voiceVideoTxFrames}f",
-                                            color = Color.White,
-                                            fontSize = 10.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                                        )
-                                    }
-                                    FilledIconButton(
-                                        onClick = onFlipCamera,
-                                        colors = IconButtonDefaults.filledIconButtonColors(
-                                            containerColor = Color(0xBB000000),
-                                            contentColor = Color.White
-                                        ),
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .padding(8.dp)
-                                            .size(34.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.Cameraswitch,
-                                            contentDescription = "Flip camera",
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
-                                state.voiceScreenShareEnabled -> {
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.Center,
-                                        modifier = Modifier.padding(16.dp)
-                                    ) {
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = palette.dnd.copy(alpha = 0.2f),
-                                            modifier = Modifier.size(54.dp)
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(
-                                                    Icons.Rounded.ScreenShare,
-                                                    contentDescription = null,
-                                                    tint = palette.dnd,
-                                                    modifier = Modifier.size(28.dp)
-                                                )
-                                            }
-                                        }
-                                        Spacer(Modifier.height(8.dp))
-                                        Text(
-                                            text = "Sharing Your Screen (H.264 ${state.voiceVideoQuality.label})",
-                                            color = Color.White,
-                                            fontSize = 13.5.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        Text(
-                                            text = "${state.voiceVideoTxFrames} frames streamed • DAVE E2EE",
-                                            color = palette.textMuted,
-                                            fontSize = 11.5.sp
-                                        )
-                                        Spacer(Modifier.height(10.dp))
-                                        Button(
-                                            onClick = onToggleScreenShare,
-                                            colors = ButtonDefaults.buttonColors(containerColor = palette.dnd),
-                                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
-                                        ) {
-                                            Text("Stop Sharing", fontSize = 12.sp)
-                                        }
-                                    }
-                                }
-                                remoteVideoPeers.isNotEmpty() -> {
-                                    var hasRemoteFrame by remember { mutableStateOf(false) }
-                                    var remoteAspectRatio by remember { mutableStateOf(16f / 9f) }
-                                    var decoderError by remember { mutableStateOf<String?>(null) }
-                                    var decoderRef by remember { mutableStateOf<RemoteVideoDecoder?>(null) }
-                                    DisposableEffect(Unit) {
-                                        onDispose {
-                                            decoderRef?.stop()
-                                            decoderRef = null
-                                        }
-                                    }
-                                    AndroidView(
-                                        factory = { ctx ->
-                                            SurfaceView(ctx).apply {
-                                                holder.addCallback(object : SurfaceHolder.Callback {
-                                                    override fun surfaceCreated(holder: SurfaceHolder) {
-                                                        decoderRef?.stop()
-                                                        decoderError = null
-                                                        val dec = RemoteVideoDecoder(
-                                                            outputSurface = holder.surface,
-                                                            onFirstFrame = {
-                                                                post {
-                                                                    hasRemoteFrame = true
-                                                                    decoderError = null
-                                                                }
-                                                            },
-                                                            onError = { err ->
-                                                                post { decoderError = err }
-                                                            },
-                                                            onVideoSizeChanged = { w, h ->
-                                                                if (w > 0 && h > 0) {
-                                                                    val ratio = (w.toFloat() / h.toFloat()).coerceIn(0.4f, 3.0f)
-                                                                    post { remoteAspectRatio = ratio }
-                                                                }
-                                                            }
-                                                        )
-                                                        decoderRef = dec
-                                                        dec.start()
-                                                    }
-                                                    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
-                                                    override fun surfaceDestroyed(holder: SurfaceHolder) {
-                                                        decoderRef?.stop()
-                                                        decoderRef = null
-                                                    }
-                                                })
-                                            }
-                                        },
-                                        modifier = fitSurfaceModifier(remoteAspectRatio)
-                                    )
-                                    if (decoderError != null) {
-                                        Text(
-                                            decoderError ?: "Video decoder error",
-                                            color = palette.dnd,
-                                            fontSize = 12.sp,
-                                            modifier = Modifier.padding(16.dp)
-                                        )
-                                    } else if (!hasRemoteFrame) {
-                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                            CircularProgressIndicator(
-                                                color = palette.blurple,
-                                                modifier = Modifier.size(24.dp),
-                                                strokeWidth = 2.dp
-                                            )
-                                            Spacer(Modifier.height(8.dp))
-                                            Text(
-                                                text = "Waiting for H.264 stream from ${remoteVideoPeers.first().displayName}…",
-                                                color = Color.White.copy(alpha = 0.85f),
-                                                fontSize = 12.sp
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
+                        MultiPeerVideoStage(
+                            state = state,
+                            participants = participants,
+                            onAttachCameraPreview = onAttachCameraPreview,
+                            onFlipCamera = onFlipCamera,
+                            onToggleScreenShare = onToggleScreenShare,
+                            onSelectSpotlight = onSelectSpotlight,
+                            onOpenFullscreen = onOpenFullscreen
+                        )
                         if (state.voiceCameraEnabled || state.voiceScreenShareEnabled) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -779,6 +692,37 @@ fun VoiceRoomSheet(
                                             color = if (isLocalMuted) palette.dnd else palette.textMuted,
                                             fontSize = 11.sp
                                         )
+                                    }
+                                }
+                                if (ch.isStage) {
+                                    if (!p.suppress) {
+                                        Surface(
+                                            shape = RoundedCornerShape(4.dp),
+                                            color = palette.online.copy(alpha = 0.22f)
+                                        ) {
+                                            Text(
+                                                text = "SPEAKER",
+                                                color = palette.online,
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                        Spacer(Modifier.width(4.dp))
+                                    } else if (!p.requestToSpeakTimestamp.isNullOrBlank()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(4.dp),
+                                            color = palette.idle.copy(alpha = 0.22f)
+                                        ) {
+                                            Text(
+                                                text = "HAND",
+                                                color = palette.idle,
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                        Spacer(Modifier.width(4.dp))
                                     }
                                 }
                                 if (p.selfStream) {

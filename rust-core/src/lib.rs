@@ -1507,3 +1507,30 @@ pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeUpdateThre
     };
     to_jstring(&env, &res)
 }
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeUpdateStageVoiceState(
+    mut env: JNIEnv,
+    _class: JClass,
+    guild_id: JString,
+    channel_id: JString,
+    request_to_speak: jni::sys::jboolean,
+    suppress_mode: jni::sys::jint,
+) -> jstring {
+    let gid = get_string(&mut env, guild_id);
+    let cid = get_string(&mut env, channel_id);
+    let rts = request_to_speak != 0;
+    let suppress = match suppress_mode {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    };
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.update_stage_voice_state(&gid, &cid, rts, suppress))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}

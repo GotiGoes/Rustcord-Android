@@ -628,6 +628,7 @@ async fn run_session(
                             | "CHANNEL_UPDATE"
                             | "CHANNEL_DELETE"
                             | "CALL_CREATE"
+                            | "CALL_UPDATE"
                             | "CALL_DELETE" => {
                                 push_event(event_queue, event_name, data);
                             }

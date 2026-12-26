@@ -977,9 +977,33 @@ pub fn spawn_voice_session(
                                                 }
                                             }
                                             if let Some(vssrc) = v.pointer("/d/video_ssrc").and_then(|s| s.as_u64()) {
-                                                if uid != user_id_u64 && vssrc > 0 {
-                                                    video_ssrc_to_user.insert(vssrc as u32, uid);
-                                                    let _ = dave.connect_users(&[uid]);
+                                                if uid != user_id_u64 {
+                                                    if vssrc > 0 {
+                                                        video_ssrc_to_user.insert(vssrc as u32, uid);
+                                                        let _ = dave.connect_users(&[uid]);
+                                                    } else {
+                                                        video_ssrc_to_user.retain(|_, v_uid| *v_uid != uid);
+                                                    }
+                                                    push_event(
+                                                        &event_queue,
+                                                        "VOICE_VIDEO_SSRC",
+                                                        json!({ "user_id": uid_str, "ssrc": vssrc }),
+                                                    );
+                                                }
+                                            }
+                                            if let Some(streams) = v.pointer("/d/streams").and_then(|s| s.as_array()) {
+                                                for st in streams {
+                                                    if let Some(st_ssrc) = st.get("ssrc").and_then(|x| x.as_u64()) {
+                                                        if uid != user_id_u64 && st_ssrc > 0 {
+                                                            video_ssrc_to_user.insert(st_ssrc as u32, uid);
+                                                            let _ = dave.connect_users(&[uid]);
+                                                            push_event(
+                                                                &event_queue,
+                                                                "VOICE_VIDEO_SSRC",
+                                                                json!({ "user_id": uid_str, "ssrc": st_ssrc }),
+                                                            );
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
@@ -992,6 +1016,11 @@ pub fn spawn_voice_session(
                                             ssrc_to_user.retain(|_, v_uid| *v_uid != uid);
                                             video_ssrc_to_user.retain(|_, v_uid| *v_uid != uid);
                                             dave.disconnect_user(uid);
+                                            push_event(
+                                                &event_queue,
+                                                "VOICE_VIDEO_SSRC",
+                                                json!({ "user_id": uid_str, "ssrc": 0 }),
+                                            );
                                         }
                                     }
                                 }

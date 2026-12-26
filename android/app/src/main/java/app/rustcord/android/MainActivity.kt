@@ -2,6 +2,7 @@ package app.rustcord.android
 
 import android.app.PictureInPictureParams
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -36,6 +37,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private val vm: RustCordViewModel by viewModels()
+    private val inPipModeState = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -83,6 +85,7 @@ class MainActivity : ComponentActivity() {
                         MainScreen(
                             state = uiState,
                             viewModel = vm,
+                            isInPipMode = inPipModeState.value,
                             onOpenSettings = { showSettings = true }
                         )
                     }
@@ -198,6 +201,22 @@ class MainActivity : ComponentActivity() {
             } else if (!sharedText.isNullOrBlank()) {
                 vm.handleIncomingShare(SharedIncomingPayload(text = sharedText))
             }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        inPipModeState.value = isInPictureInPictureMode
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        val s = vm.state.value
+        if (s.activeVoiceChannel != null && s.voiceStatus == VoiceStatus.CONNECTED) {
+            enterPipMode()
         }
     }
 

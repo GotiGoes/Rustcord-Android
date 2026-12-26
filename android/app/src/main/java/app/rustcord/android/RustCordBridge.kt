@@ -110,6 +110,7 @@ object RustCordBridge {
     @JvmStatic private external fun nativeRemoveMemberRole(guildId: String, userId: String, roleId: String): String
     @JvmStatic private external fun nativeGetGuildScheduledEvents(guildId: String): String
     @JvmStatic private external fun nativeUpdateThreadState(channelId: String, archived: Boolean, locked: Boolean): String
+    @JvmStatic private external fun nativeUpdateStageVoiceState(guildId: String, channelId: String, requestToSpeak: Boolean, suppressMode: Int): String
 
     private fun unwrapObject(raw: String): Result<JSONObject> = runCatching {
         val obj = JSONObject(raw)
@@ -545,4 +546,14 @@ object RustCordBridge {
                 DiscordParsers.parseChannel(it)
             }
         }
+
+    suspend fun updateStageVoiceState(
+        guildId: String,
+        channelId: String,
+        requestToSpeak: Boolean,
+        suppress: Boolean? = null
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val supMode = when (suppress) { true -> 1; false -> 0; null -> -1 }
+        unwrapUnit(nativeUpdateStageVoiceState(guildId, channelId, requestToSpeak, supMode))
+    }
 }

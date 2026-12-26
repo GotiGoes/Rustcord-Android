@@ -52,6 +52,7 @@ data class DiscordChannel(
 ) {
     val isCategory: Boolean get() = type == 4
     val isVoice: Boolean get() = type == 2 || type == 13
+    val isStage: Boolean get() = type == 13
     val isForum: Boolean get() = type == 15 || type == 16
     val isThread: Boolean get() = type in listOf(10, 11, 12)
     val isTextLike: Boolean get() = type in listOf(0, 1, 3, 5, 10, 11, 12)
@@ -210,7 +211,9 @@ data class VoiceParticipant(
     val selfDeaf: Boolean = false,
     val speaking: Boolean = false,
     val selfVideo: Boolean = false,
-    val selfStream: Boolean = false
+    val selfStream: Boolean = false,
+    val suppress: Boolean = false,
+    val requestToSpeakTimestamp: String? = null
 )
 
 object DiscordParsers {

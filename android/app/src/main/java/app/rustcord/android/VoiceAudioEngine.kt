@@ -30,7 +30,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
 
 enum class AudioOutputRoute {
-    SPEAKER, EARPIECE, BLUETOOTH
+    SPEAKER, EARPIECE, WIRED, BLUETOOTH
 }
 
 /**
@@ -39,7 +39,8 @@ enum class AudioOutputRoute {
  */
 class VoiceAudioEngine(
     private val context: Context,
-    private val onError: ((String) -> Unit)? = null
+    private val onError: ((String) -> Unit)? = null,
+    private val onAvailableRoutesChanged: ((Set<AudioOutputRoute>, AudioOutputRoute) -> Unit)? = null
 ) {
     companion object {
         private const val TAG = "VoiceAudioEngine"
@@ -218,13 +219,10 @@ class VoiceAudioEngine(
                     AudioOutputRoute.SPEAKER -> devices.firstOrNull {
                         it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
                     }
+                    AudioOutputRoute.WIRED -> devices.firstOrNull { isWiredDevice(it) }
                     AudioOutputRoute.EARPIECE -> devices.firstOrNull {
-                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-                            it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
-                            it.type == AudioDeviceInfo.TYPE_USB_HEADSET
-                    } ?: devices.firstOrNull {
                         it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
-                    }
+                    } ?: devices.firstOrNull { isWiredDevice(it) }
                 }
                 if (target != null) {
                     am.setCommunicationDevice(target)
@@ -250,7 +248,7 @@ class VoiceAudioEngine(
                         am.isSpeakerphoneOn = true
                         true
                     }
-                    AudioOutputRoute.EARPIECE -> {
+                    AudioOutputRoute.WIRED, AudioOutputRoute.EARPIECE -> {
                         if (am.isBluetoothScoOn) {
                             am.stopBluetoothSco()
                             am.isBluetoothScoOn = false
@@ -275,24 +273,59 @@ class VoiceAudioEngine(
         return false
     }
 
+    private fun isWiredDevice(dev: AudioDeviceInfo): Boolean {
+        val t = dev.type
+        return t == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+            t == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+            t == AudioDeviceInfo.TYPE_USB_HEADSET ||
+            t == AudioDeviceInfo.TYPE_USB_DEVICE
+    }
+
+    fun getAvailableOutputRoutes(): Set<AudioOutputRoute> {
+        val routes = linkedSetOf(AudioOutputRoute.SPEAKER, AudioOutputRoute.EARPIECE)
+        val am = audioManager ?: (context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager)
+        if (am != null) {
+            val devices = runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    am.availableCommunicationDevices
+                } else {
+                    am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
+                }
+            }.getOrDefault(emptyList())
+            if (devices.any { isWiredDevice(it) }) routes.add(AudioOutputRoute.WIRED)
+            if (devices.any { isBluetoothDevice(it) }) routes.add(AudioOutputRoute.BLUETOOTH)
+        }
+        return routes
+    }
+
     private fun registerDeviceCallback(am: AudioManager) {
         if (audioDeviceCallback != null) return
         val cb = object : AudioDeviceCallback() {
             override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
                 if (!running.get()) return
-                if (outputRoute == AudioOutputRoute.BLUETOOTH && addedDevices.any { isBluetoothDevice(it) }) {
+                if (addedDevices.any { isWiredDevice(it) }) {
+                    outputRoute = AudioOutputRoute.WIRED
+                    applyOutputRoute(AudioOutputRoute.WIRED)
+                } else if (outputRoute == AudioOutputRoute.BLUETOOTH && addedDevices.any { isBluetoothDevice(it) }) {
                     applyOutputRoute(AudioOutputRoute.BLUETOOTH)
                 }
+                onAvailableRoutesChanged?.invoke(getAvailableOutputRoutes(), outputRoute)
             }
 
             override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
                 if (!running.get()) return
-                if (outputRoute == AudioOutputRoute.BLUETOOTH && removedDevices.any { isBluetoothDevice(it) }) {
+                if (outputRoute == AudioOutputRoute.WIRED && removedDevices.any { isWiredDevice(it) }) {
+                    if (!applyOutputRoute(AudioOutputRoute.WIRED)) {
+                        outputRoute = AudioOutputRoute.SPEAKER
+                        applyOutputRoute(AudioOutputRoute.SPEAKER)
+                    }
+                } else if (outputRoute == AudioOutputRoute.BLUETOOTH && removedDevices.any { isBluetoothDevice(it) }) {
                     if (!applyOutputRoute(AudioOutputRoute.BLUETOOTH)) {
                         outputRoute = AudioOutputRoute.SPEAKER
                         applyOutputRoute(AudioOutputRoute.SPEAKER)
                     }
                 }
+                onAvailableRoutesChanged?.invoke(getAvailableOutputRoutes(), outputRoute)
             }
         }
         runCatching {
@@ -319,10 +352,13 @@ class VoiceAudioEngine(
                     }
                     am.mode = AudioManager.MODE_IN_COMMUNICATION
                     registerDeviceCallback(am)
-                    if (!applyOutputRoute(outputRoute) && outputRoute == AudioOutputRoute.BLUETOOTH) {
+                    if (!applyOutputRoute(outputRoute) &&
+                        (outputRoute == AudioOutputRoute.BLUETOOTH || outputRoute == AudioOutputRoute.WIRED)
+                    ) {
                         outputRoute = AudioOutputRoute.SPEAKER
                         applyOutputRoute(AudioOutputRoute.SPEAKER)
                     }
+                    onAvailableRoutesChanged?.invoke(getAvailableOutputRoutes(), outputRoute)
                 }
             }
         }
