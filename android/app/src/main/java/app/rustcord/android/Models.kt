@@ -11,7 +11,9 @@ data class DiscordUser(
     val bot: Boolean = false,
     val premiumType: Int = 0,
     val serverTag: String? = null,
-    val serverTagBadgeUrl: String? = null
+    val serverTagBadgeUrl: String? = null,
+    val decorationUrl: String? = null,
+    val nameplateUrl: String? = null
 ) {
     val displayName: String
         get() = globalName?.takeIf { it.isNotBlank() } ?: username
@@ -51,7 +53,9 @@ data class DiscordChannel(
     val position: Int = 0,
     val parentId: String? = null,
     val recipients: List<DiscordUser> = emptyList(),
-    val messageCount: Int = 0
+    val messageCount: Int = 0,
+    val lastMessageId: String? = null,
+    val preview: String? = null
 ) {
     val isCategory: Boolean get() = type == 4
     val isVoice: Boolean get() = type == 2 || type == 13
@@ -236,6 +240,10 @@ object DiscordParsers {
             if (guildId == null || badge == null) null
             else "https://cdn.discordapp.com/clan-badges/$guildId/$badge.png?size=32"
         },
+        decorationUrl = obj.optJSONObject("avatar_decoration_data")?.optStr("asset")
+            ?.let { "https://cdn.discordapp.com/avatar-decoration-presets/$it.png?size=96" },
+        nameplateUrl = obj.optJSONObject("collectibles")?.optJSONObject("nameplate")?.optStr("asset")
+            ?.let { "https://cdn.discordapp.com/assets/collectibles/${it}static.png" },
         id = obj.optString("id"),
         username = obj.optString("username", "Unknown"),
         globalName = obj.optStr("global_name"),
@@ -270,6 +278,7 @@ object DiscordParsers {
             position = o.optInt("position", 0),
             parentId = o.optStr("parent_id"),
             recipients = recipients,
+            lastMessageId = o.optStr("last_message_id"),
             messageCount = o.optInt("message_count", o.optInt("total_message_sent", 0))
         )
     }

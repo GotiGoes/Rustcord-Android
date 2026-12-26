@@ -57,7 +57,7 @@ fun RailIcon(
 ) {
     val palette = LocalRustCordPalette.current
     val pill by animateDpAsState(if (selected) 40.dp else if (unread) 8.dp else 0.dp, label = "pill")
-    val corner by animateDpAsState(if (selected) 16.dp else 24.dp, label = "corner")
+    val corner by animateDpAsState(if (selected) 16.dp else 14.dp, label = "corner")
     val fill by animateColorAsState(if (selected) palette.blurple else palette.chatBg, label = "fill")
     Box(Modifier.fillMaxWidth().height(48.dp)) {
         Box(
@@ -101,7 +101,7 @@ fun MentionBadge(count: Int, modifier: Modifier = Modifier, ring: Color = Color.
             .padding(horizontal = 4.dp)
     ) {
         Text(
-            if (count > 99) "99+" else "$count",
+            when { count >= 1000 -> "${count / 1000}K"; count > 99 -> "99+"; else -> "$count" },
             color = Color.White,
             fontSize = 11.sp,
             lineHeight = 13.sp,

@@ -12,6 +12,28 @@ items were checked only by searching the code, so verify before planning work on
 - BetterFolders (partial): one open folder at a time, icon previews and badges on closed folders
 - RelationshipNotifier (partial): notice when you lose access to a server while connected
 
+## Added in 1.32.0
+- Search button in the DM header row
+- Server tags, avatar decorations and nameplates in the DM list
+- Floating user card with notifications button; 1K+ mention badges
+
+## Added in 1.31.0
+- DM status dots, games and Active Now cards
+- Add Friends and new group buttons
+- Server rail follows Discord's order, with square icons
+
+## Added in 1.30.0
+- DM list sorted by latest message (pinned first), with age and live previews
+- Files and text attachments can be downloaded
+
+## Added in 1.29.0
+- hCaptcha prompt when creating a server
+- Remove a mention from the Inbox
+
+## Added in 1.28.0
+- Create a server (Add Server → Create)
+- Long-press a group DM to pin it, leave it, or leave silently
+
 ## Added in 1.27.0 (UI)
 - Full-screen Discover with server cards
 - Own profile from the user bar, with status, Edit Profile and Member Since

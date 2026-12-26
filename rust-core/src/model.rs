@@ -27,6 +27,10 @@ pub struct User {
     /// The server tag shown beside the name; passed through to Kotlin.
     #[serde(default)]
     pub primary_guild: Option<serde_json::Value>,
+    #[serde(default)]
+    pub avatar_decoration_data: Option<serde_json::Value>,
+    #[serde(default)]
+    pub collectibles: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

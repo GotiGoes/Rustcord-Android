@@ -1042,6 +1042,60 @@ pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeLeaveGuild
 }
 
 #[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeCreateGuild(
+    mut env: JNIEnv,
+    _class: JClass,
+    name: JString,
+    captcha: JString,
+) -> jstring {
+    let name = get_string(&mut env, name);
+    let captcha = get_string(&mut env, captcha);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.create_guild(&name, &captcha))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeLeaveGroup(
+    mut env: JNIEnv,
+    _class: JClass,
+    channel_id: JString,
+    silent: jboolean,
+) -> jstring {
+    let cid = get_string(&mut env, channel_id);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.leave_group(&cid, silent != 0))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeDeleteMention(
+    mut env: JNIEnv,
+    _class: JClass,
+    message_id: JString,
+) -> jstring {
+    let mid = get_string(&mut env, message_id);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.delete_mention(&mid))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeCreateChannel(
     mut env: JNIEnv,
     _class: JClass,

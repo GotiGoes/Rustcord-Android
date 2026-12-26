@@ -69,7 +69,7 @@ pub fn decode(settings: &[u8]) -> Option<Vec<Folder>> {
                     _ => {}
                 }
             }
-            if folder.id != 0 {
+            if folder.id != 0 || !folder.guild_ids.is_empty() {
                 out.push(folder);
             }
         }

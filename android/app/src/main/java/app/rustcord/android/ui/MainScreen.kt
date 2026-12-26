@@ -1,5 +1,6 @@
 package app.rustcord.android.ui
 
+import androidx.compose.ui.draw.paint
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
@@ -393,6 +394,10 @@ fun MainScreen(
                         viewModel.openAccountSwitcher()
                     },
                     onOpenProfile = { state.currentUser?.let { viewModel.inspectUser(it) } },
+                    onOpenInbox = {
+                        scope.launch { drawerState.close() }
+                        viewModel.openInboxSheet()
+                    },
                     onOpenSettings = {
                         scope.launch { drawerState.close() }
                         onOpenSettings()
@@ -407,6 +412,7 @@ fun MainScreen(
                     },
                     onToggleFolderExpanded = { viewModel.toggleFolderExpanded(it) },
                     onTogglePinDm = { viewModel.togglePinDm(it) },
+                    onLeaveGroup = { id, silent -> viewModel.leaveGroup(id, silent) },
                     onOpenCreateGroupDm = {
                         scope.launch { drawerState.close() }
                         viewModel.openCreateGroupDmSheet()
@@ -2177,6 +2183,8 @@ fun MainScreen(
         )
     }
 
+    CaptchaDialog()
+
     if (state.showJoinServerDialog) {
         JoinServerAndFolderDialog(
             state = state,
@@ -2184,7 +2192,8 @@ fun MainScreen(
             onPreviewInvite = { viewModel.fetchInvitePreview(it) },
             onAcceptInvite = { viewModel.acceptInvite(it) },
             onCreateFolder = { name, color, gids -> viewModel.createServerFolder(name, color, gids) },
-            onDeleteFolder = { viewModel.deleteServerFolder(it) }
+            onDeleteFolder = { viewModel.deleteServerFolder(it) },
+            onCreateServer = { viewModel.createServer(it) }
         )
     }
 
@@ -2255,6 +2264,7 @@ fun MainScreen(
     if (state.showInboxSheet) {
         InboxSheet(
             state = state,
+            onRemoveMention = { viewModel.removeMention(it) },
             onDismiss = { viewModel.closeInboxSheet() },
             onJumpToChannel = { cid, gid -> viewModel.jumpToChannelById(cid, gid) },
             onMarkAllRead = { viewModel.markAllChannelsRead() },
@@ -2552,10 +2562,12 @@ private fun DiscordDrawerContent(
     onOpenAccountSwitcher: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenProfile: () -> Unit = {},
+    onOpenInbox: () -> Unit = {},
     onOpenServerInfo: () -> Unit = {},
     onOpenJoinServer: () -> Unit = {},
     onToggleFolderExpanded: (String) -> Unit = {},
     onTogglePinDm: (String) -> Unit = {},
+    onLeaveGroup: (String, Boolean) -> Unit = { _, _ -> },
     onOpenCreateGroupDm: () -> Unit = {}
 ) {
     Column(modifier = Modifier.fillMaxSize().systemBarsPadding()) {
@@ -2590,7 +2602,14 @@ private fun DiscordDrawerContent(
                     )
                 }
                 val folderedIds = state.serverFolders.flatMap { it.guildIds }.toSet()
-                state.serverFolders.forEach { folder ->
+                val order = state.guildOrder.withIndex().associate { it.value to it.index }
+                val entries: List<Pair<Any, Int>> = (
+                    state.serverFolders.map { f -> (f as Any) to (f.guildIds.minOfOrNull { order[it] ?: -1 } ?: -1) } +
+                        state.guilds.filterNot { it.id in folderedIds }.map { (it as Any) to (order[it.id] ?: -1) }
+                    ).sortedBy { it.second }
+                entries.forEach { (entry, _) ->
+                    if (entry is app.rustcord.android.ServerFolder) {
+                        val folder = entry
                     val expanded = folder.id in state.expandedFolderIds
                     item(key = "folder_${folder.id}") {
                         val members = state.guilds.filter { it.id in folder.guildIds }
@@ -2639,7 +2658,7 @@ private fun DiscordDrawerContent(
                         }
                     }
                     if (expanded) {
-                        val fGuilds = state.guilds.filter { it.id in folder.guildIds }
+                        val fGuilds = state.guilds.filter { it.id in folder.guildIds }.sortedBy { order[it.id] ?: -1 }
                         items(fGuilds, key = { "fg_${folder.id}_${it.id}" }) { guild ->
                             val selected = state.selectedGuildId == guild.id
                             val channels = state.guildChannels[guild.id].orEmpty()
@@ -2662,8 +2681,9 @@ private fun DiscordDrawerContent(
                             }
                         }
                     }
-                }
-                items(state.guilds.filterNot { it.id in folderedIds }, key = { it.id }) { guild ->
+                } else if (entry is app.rustcord.android.DiscordGuild) {
+val guild = entry
+                item(key = guild.id) {
                     val selected = state.selectedGuildId == guild.id
                     val channels = state.guildChannels[guild.id].orEmpty()
                     RailIcon(
@@ -2691,6 +2711,8 @@ private fun DiscordDrawerContent(
                         }
                     }
                 }
+}
+                }
                 item(key = "join_server_btn") {
                     RailIcon(selected = false, onClick = onOpenJoinServer) {
                         Box(
@@ -2712,7 +2734,7 @@ private fun DiscordDrawerContent(
             ) {
                 val headerTitle = state.selectedGuildId?.let { gid ->
                     state.guilds.firstOrNull { it.id == gid }?.name
-                } ?: "Direct Messages"
+                } ?: "Messages"
 
                 val isGuildSelected = state.selectedGuildId != null
                 val isGuildMuted = state.selectedGuildId != null && state.selectedGuildId in state.mutedGuildIds
@@ -2750,6 +2772,7 @@ private fun DiscordDrawerContent(
                         )
                     }
                 }
+                if (state.selectedGuildId != null) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = LocalRustCordPalette.current.inputBg,
@@ -2778,6 +2801,7 @@ private fun DiscordDrawerContent(
                         )
                     }
                 }
+                }
                 Spacer(Modifier.height(4.dp))
                 HorizontalDivider(color = LocalRustCordPalette.current.divider)
 
@@ -2790,14 +2814,18 @@ private fun DiscordDrawerContent(
                         )
                     }
                 } else {
-                    val visibleChannels = remember(state.activeChannels, state.collapsedCategoryIds, state.selectedChannel?.id, state.selectedGuildId, state.pinnedDmIds) {
+                    val visibleChannels = remember(state.activeChannels, state.collapsedCategoryIds, state.selectedChannel?.id, state.selectedGuildId, state.pinnedDmIds, state.dmChannels) {
                         val filtered = state.activeChannels.filter { ch ->
                             if (ch.isCategory) true
                             else if (ch.parentId == null) true
                             else ch.parentId !in state.collapsedCategoryIds || ch.id == state.selectedChannel?.id
                         }
-                        if (state.selectedGuildId == null && state.pinnedDmIds.isNotEmpty()) {
-                            filtered.sortedByDescending { it.id in state.pinnedDmIds }
+                        if (state.selectedGuildId == null) {
+                            val latest = state.dmChannels.associateBy { it.id }
+                            filtered.map { latest[it.id] ?: it }.sortedWith(
+                                compareByDescending<app.rustcord.android.DiscordChannel> { it.id in state.pinnedDmIds }
+                                    .thenByDescending { (it.lastMessageId ?: it.id).toLongOrNull() ?: 0L }
+                            )
                         } else {
                             filtered
                         }
@@ -2812,74 +2840,37 @@ private fun DiscordDrawerContent(
                         modifier = Modifier.fillMaxSize()
                     ) {
                         if (state.selectedGuildId == null) {
-                            item(key = "new_group_dm_entry") {
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = LocalRustCordPalette.current.blurple.copy(alpha = 0.16f),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(bottom = 6.dp)
-                                        .clickable(onClick = onOpenCreateGroupDm)
+                            item(key = "dm_actions") {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.GroupAdd,
-                                            contentDescription = null,
-                                            tint = LocalRustCordPalette.current.blurple,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(
-                                            "New Group DM",
-                                            color = LocalRustCordPalette.current.textPrimary,
-                                            fontSize = 13.5.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
+                                    FilledTonalIconButton(onClick = onOpenQuickSwitcher) {
+                                        Icon(Icons.Rounded.Search, contentDescription = "Search")
                                     }
+                                    Button(onClick = onOpenFriends, modifier = Modifier.weight(1f)) {
+                                        Text(if (pendingFriendsCount > 0) "Add Friends ($pendingFriendsCount)" else "Add Friends")
+                                    }
+                                    Button(onClick = onOpenCreateGroupDm) { Text("+", fontSize = 20.sp) }
                                 }
                             }
-                            item(key = "friends_entry") {
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = LocalRustCordPalette.current.elevatedBg,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(bottom = 6.dp)
-                                        .clickable(onClick = onOpenFriends)
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.People,
-                                            contentDescription = "Friends",
-                                            tint = LocalRustCordPalette.current.blurple,
-                                            modifier = Modifier.size(19.dp)
-                                        )
-                                        Spacer(Modifier.width(10.dp))
-                                        Text(
-                                            "Friends",
-                                            color = LocalRustCordPalette.current.textPrimary,
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 14.sp,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        if (pendingFriendsCount > 0) {
-                                            Surface(
-                                                shape = RoundedCornerShape(10.dp),
-                                                color = RustCordColors.Dnd
-                                            ) {
-                                                Text(
-                                                    "$pendingFriendsCount",
-                                                    color = Color.White,
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                                                )
+                            item(key = "active_now") {
+                                val active = state.dmChannels.filter { it.type == 1 }
+                                    .mapNotNull { it.recipients.firstOrNull()?.let { u -> Triple(it, u, state.presenceGames[u.id]) } }
+                                    .filter { it.third != null && state.presenceStatuses[it.second.id] != "offline" }
+                                androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(active.size) { n ->
+                                        val (dm, user, game) = active[n]
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = LocalRustCordPalette.current.elevatedBg,
+                                            modifier = Modifier.width(170.dp).padding(bottom = 8.dp).clickable { onSelectChannel(dm) }
+                                        ) {
+                                            Column(Modifier.padding(10.dp)) {
+                                                UserAvatar(user, size = 36)
+                                                Text(user.displayName, color = LocalRustCordPalette.current.textPrimary, fontSize = 14.sp, maxLines = 1)
+                                                Text(game.orEmpty(), color = LocalRustCordPalette.current.textMuted, fontSize = 12.sp, maxLines = 1)
                                             }
                                         }
                                     }
@@ -2985,6 +2976,21 @@ private fun DiscordDrawerContent(
                                 val unread = ch.id in state.unreadChannelIds
                                 val isDm = ch.type == 1 || ch.type == 3
                                 val isPinnedDm = isDm && ch.id in state.pinnedDmIds
+                                var groupMenu by remember(ch.id) { mutableStateOf(false) }
+                                if (groupMenu) {
+                                    AlertDialog(
+                                        onDismissRequest = { groupMenu = false },
+                                        title = { Text(ch.displayName) },
+                                        text = {
+                                            Column {
+                                                TextButton(onClick = { groupMenu = false; onTogglePinDm(ch.id) }) { Text(if (isPinnedDm) "Unpin" else "Pin") }
+                                                TextButton(onClick = { groupMenu = false; onLeaveGroup(ch.id, false) }) { Text("Leave group") }
+                                                TextButton(onClick = { groupMenu = false; onLeaveGroup(ch.id, true) }) { Text("Leave without notifying others") }
+                                            }
+                                        },
+                                        confirmButton = { TextButton(onClick = { groupMenu = false }) { Text("Cancel") } }
+                                    )
+                                }
                                 val dmLabel = if (isDm && ch.recipients.size == 1) {
                                     state.friendNicknames[ch.recipients.first().id]?.takeIf { it.isNotBlank() } ?: ch.displayName
                                 } else {
@@ -3007,15 +3013,40 @@ private fun DiscordDrawerContent(
                                         }
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(if (selected) LocalRustCordPalette.current.textMuted.copy(alpha = 0.22f) else Color.Transparent)
+                                        .then(
+                                            ch.recipients.singleOrNull()?.nameplateUrl?.takeIf { isDm }?.let {
+                                                Modifier.paint(
+                                                    coil.compose.rememberAsyncImagePainter(it),
+                                                    sizeToIntrinsics = false,
+                                                    alignment = Alignment.CenterEnd,
+                                                    contentScale = ContentScale.Crop,
+                                                    alpha = 0.45f
+                                                )
+                                            } ?: Modifier
+                                        )
                                         .combinedClickable(
                                             enabled = ch.isTextLike || ch.isVoice || ch.isForum,
                                             onClick = { onSelectChannel(ch) },
-                                            onLongClick = { if (isDm) onTogglePinDm(ch.id) else onToggleFavorite(ch) }
+                                            onLongClick = { if (ch.type == 3) groupMenu = true else if (isDm) onTogglePinDm(ch.id) else onToggleFavorite(ch) }
                                         )
                                         .padding(horizontal = 10.dp, vertical = 8.dp)
                                 ) {
                                     if (isDm) {
-                                        UserAvatar(ch.recipients.firstOrNull(), size = 32)
+                                        Box {
+                                            UserAvatar(ch.recipients.firstOrNull(), size = 44)
+                                            ch.recipients.singleOrNull()?.decorationUrl?.let {
+                                                AsyncImage(model = it, contentDescription = null, modifier = Modifier.align(Alignment.Center).requiredSize(52.dp))
+                                            }
+                                            if (ch.type == 1) {
+                                                val dot = when (state.presenceStatuses[ch.recipients.firstOrNull()?.id]) {
+                                                    "online" -> LocalRustCordPalette.current.online
+                                                    "idle" -> Color(0xFFF0B232)
+                                                    "dnd" -> LocalRustCordPalette.current.dnd
+                                                    else -> LocalRustCordPalette.current.textMuted
+                                                }
+                                                Box(Modifier.align(Alignment.BottomEnd).size(12.dp).clip(CircleShape).background(dot))
+                                            }
+                                        }
                                     } else {
                                         Icon(
                                             imageVector = when {
@@ -3030,6 +3061,7 @@ private fun DiscordDrawerContent(
                                         )
                                     }
                                     Spacer(Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = dmLabel,
                                         color = when {
@@ -3041,8 +3073,25 @@ private fun DiscordDrawerContent(
                                         fontSize = 15.5.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.fillMaxWidth()
                                     )
+                                        ch.recipients.singleOrNull()?.serverTag?.takeIf { isDm }?.let { tag ->
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                ch.recipients.single().serverTagBadgeUrl?.let {
+                                                    AsyncImage(model = it, contentDescription = null, modifier = Modifier.size(12.dp))
+                                                }
+                                                Text(" $tag", color = LocalRustCordPalette.current.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                        (state.presenceGames[ch.recipients.singleOrNull()?.id]?.let { "Playing $it" } ?: ch.preview)?.takeIf { isDm }?.let {
+                                            Text(it, color = LocalRustCordPalette.current.textMuted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                    if (isDm) {
+                                        ch.lastMessageId?.toLongOrNull()?.let {
+                                            Text(shortAge(it), color = LocalRustCordPalette.current.textMuted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 6.dp))
+                                        }
+                                    }
                                     if (isPinnedDm) {
                                         Icon(
                                             Icons.Rounded.PushPin,
@@ -3129,13 +3178,13 @@ private fun DiscordDrawerContent(
         }
 
         // Bottom User Bar
-        Surface(color = LocalRustCordPalette.current.elevatedBg, modifier = Modifier.fillMaxWidth()) {
+        Surface(color = LocalRustCordPalette.current.elevatedBg, shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth().padding(8.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
             ) {
                 Box {
-                    UserAvatar(state.currentUser, size = 36)
+                    UserAvatar(state.currentUser, size = 44)
                     StatusBadge(
                         status = state.presenceStatus,
                         ring = LocalRustCordPalette.current.elevatedBg,
@@ -3145,7 +3194,7 @@ private fun DiscordDrawerContent(
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f).clickable(onClick = onOpenProfile)) {
                     Text(
-                        text = state.currentUser?.displayName ?: "User",
+                        text = listOfNotNull(state.currentUser?.displayName ?: "User", state.currentUser?.serverTag).joinToString("  ·  "),
                         color = LocalRustCordPalette.current.textPrimary,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -3161,6 +3210,9 @@ private fun DiscordDrawerContent(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+                IconButton(onClick = onOpenInbox) {
+                    Icon(Icons.Rounded.Notifications, contentDescription = "Notifications", tint = LocalRustCordPalette.current.textSecondary)
                 }
                 IconButton(onClick = onOpenAccountSwitcher) {
                     Icon(Icons.Rounded.SwitchAccount, contentDescription = "Switch Account", tint = LocalRustCordPalette.current.textSecondary)
@@ -3803,15 +3855,20 @@ private fun MessageRow(
                                 durationSecsHint = att.durationSecs
                             )
                         }
-                        textLanguage != null && showMediaPreviews -> TextFilePreview(att, textLanguage)
+                        textLanguage != null && showMediaPreviews -> Column {
+                            val previewContext = androidx.compose.ui.platform.LocalContext.current
+                            TextFilePreview(att, textLanguage)
+                            TextButton(onClick = { enqueueMediaDownload(previewContext, att.url, att.filename) }) { Text("Download") }
+                        }
                         else -> {
+                            val downloadContext = androidx.compose.ui.platform.LocalContext.current
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
                                 color = LocalRustCordPalette.current.sidebarBg,
                                 modifier = Modifier
                                     .fillMaxWidth(0.85f)
                                     .clickable {
-                                        if (att.isImage) onImageClick(att.url)
+                                        if (att.isImage) onImageClick(att.url) else enqueueMediaDownload(downloadContext, att.url, att.filename)
                                     }
                             ) {
                                 Row(
@@ -3829,7 +3886,7 @@ private fun MessageRow(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = att.formattedSize,
+                                            text = "${att.formattedSize} • Tap to download",
                                             color = LocalRustCordPalette.current.textMuted,
                                             fontSize = 11.sp
                                         )
@@ -4077,5 +4134,17 @@ private fun SheetActionRow(
         Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
         Spacer(Modifier.width(16.dp))
         Text(label, color = tint, fontSize = 15.5.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+private fun shortAge(snowflake: Long): String {
+    val minutes = ((System.currentTimeMillis() - ((snowflake shr 22) + 1420070400000L)) / 60_000).coerceAtLeast(0)
+    val days = minutes / 1440
+    return when {
+        minutes < 60 -> "${minutes}m"
+        days < 1 -> "${minutes / 60}h"
+        days < 30 -> "${days}d"
+        days < 365 -> "${days / 30}mo"
+        else -> "${days / 365}y"
     }
 }

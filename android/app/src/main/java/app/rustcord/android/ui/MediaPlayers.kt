@@ -69,7 +69,7 @@ object SoundEffects {
     }
 }
 
-private fun enqueueMediaDownload(context: Context, url: String, filename: String) {
+internal fun enqueueMediaDownload(context: Context, url: String, filename: String) {
     runCatching {
         val cleanName = filename.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "rustcord_media" }
         val req = DownloadManager.Request(Uri.parse(url))

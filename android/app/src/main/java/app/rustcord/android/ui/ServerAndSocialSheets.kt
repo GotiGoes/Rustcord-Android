@@ -1,5 +1,6 @@
 package app.rustcord.android.ui
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -156,11 +157,13 @@ fun JoinServerAndFolderDialog(
     onPreviewInvite: (String) -> Unit,
     onAcceptInvite: (String) -> Unit,
     onCreateFolder: (String, Long, List<String>) -> Unit,
-    onDeleteFolder: (String) -> Unit
+    onDeleteFolder: (String) -> Unit,
+    onCreateServer: (String) -> Unit
 ) {
     val palette = LocalRustCordPalette.current
     var tab by remember { mutableStateOf(0) } // 0 = Join Server, 1 = Server Folders
     var inviteInput by remember { mutableStateOf("") }
+    var serverName by remember { mutableStateOf("") }
     var folderName by remember { mutableStateOf("") }
     var selectedGuildIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectedColor by remember { mutableStateOf(0xFF5865F2L) }
@@ -180,12 +183,13 @@ fun JoinServerAndFolderDialog(
         title = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    if (tab == 0) "Join a Server" else "Server Folders",
+                    when (tab) { 0 -> "Join a Server"; 2 -> "Create a Server"; else -> "Server Folders" },
                     color = palette.textPrimary,
                     fontWeight = FontWeight.Bold,
                     fontSize = 18.sp
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = tab == 2, onClick = { tab = 2 }, label = { Text("Create", fontSize = 12.sp) })
                     FilterChip(selected = tab == 0, onClick = { tab = 0 }, label = { Text("Join Invite", fontSize = 12.sp) })
                     FilterChip(selected = false, onClick = { onDismiss(); ServerFlows.discover = true }, label = { Text("Discover", fontSize = 12.sp) })
                     FilterChip(selected = tab == 1, onClick = { tab = 1 }, label = { Text("Folders (${state.serverFolders.size})", fontSize = 12.sp) })
@@ -193,7 +197,15 @@ fun JoinServerAndFolderDialog(
             }
         },
         text = {
-            if (tab == 0) {
+            if (tab == 2) {
+                OutlinedTextField(
+                    value = serverName,
+                    onValueChange = { serverName = it.take(100) },
+                    singleLine = true,
+                    label = { Text("Server Name") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else if (tab == 0) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = inviteInput,
@@ -298,7 +310,13 @@ fun JoinServerAndFolderDialog(
             }
         },
         confirmButton = {
-            if (tab == 0) {
+            if (tab == 2) {
+                Button(
+                    onClick = { onCreateServer(serverName) },
+                    enabled = serverName.trim().length >= 2,
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.blurple)
+                ) { Text("Create Server") }
+            } else if (tab == 0) {
                 Button(
                     onClick = { onAcceptInvite(cleanCode) },
                     enabled = cleanCode.isNotBlank(),

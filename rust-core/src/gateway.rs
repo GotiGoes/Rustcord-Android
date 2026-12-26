@@ -533,7 +533,15 @@ async fn run_session(
                         let data = v.get("d").cloned().unwrap_or(Value::Null);
 
                         match event_name {
+                            "READY_SUPPLEMENTAL" => {
+                                for p in data["merged_presences"]["friends"].as_array().into_iter().flatten() {
+                                    push_presence(event_queue, p);
+                                }
+                            }
                             "READY" => {
+                                for p in data["presences"].as_array().into_iter().flatten() {
+                                    push_presence(event_queue, p);
+                                }
                                 if let Ok(mut seen) = LAST_PLATFORMS.lock() {
                                     *seen = None;
                                 }
@@ -680,7 +688,8 @@ async fn run_session(
                                         "image": a["assets"]["large_image"]
                                     }))
                                     .collect();
-                                let seen_value = format!("{joined}{}", json!(activities));
+                                let status = data["status"].as_str().unwrap_or("offline");
+                                let seen_value = format!("{joined}{status}{}", json!(activities));
                                 let changed = LAST_PLATFORMS.lock().map_or(false, |mut seen| {
                                     let seen = seen.get_or_insert_with(Default::default);
                                     seen.insert(user_id.clone(), seen_value.clone()).as_ref() != Some(&seen_value)
@@ -689,7 +698,7 @@ async fn run_session(
                                     push_event(
                                         event_queue,
                                         event_name,
-                                        json!({ "user_id": user_id, "platforms": joined, "activities": activities }),
+                                        json!({ "user_id": user_id, "status": status, "platforms": joined, "activities": activities }),
                                     );
                                 }
                             }
@@ -902,4 +911,18 @@ fn ready_sync(data: &serde_json::Value) -> serde_json::Value {
         .collect();
     let notify = list(&data["user_guild_settings"]);
     serde_json::json!({ "unread": unread, "unread_guilds": unread_guilds, "muted_guilds": muted, "mentions": mentions, "notify": notify })
+}
+
+/// A starting presence, forwarded in the shape of the live event.
+fn push_presence(queue: &Arc<Mutex<Vec<UiGatewayEvent>>>, p: &serde_json::Value) {
+    let Some(id) = p["user_id"].as_str().or_else(|| p["user"]["id"].as_str()) else { return };
+    let activities: Vec<_> = p["activities"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|a| a["type"] != 4)
+        .map(|a| serde_json::json!({ "type": a["type"], "name": a["name"], "details": a["details"], "state": a["state"], "image": a["assets"]["large_image"] }))
+        .collect();
+    let platforms: Vec<&str> = ["desktop", "mobile", "web"].into_iter().filter(|k| p["client_status"].get(*k).is_some()).collect();
+    push_event(queue, "PRESENCE_UPDATE", serde_json::json!({ "user_id": id, "status": p["status"], "platforms": platforms.join(","), "activities": activities }));
 }

@@ -984,6 +984,50 @@ impl DiscordHttp {
             .await
     }
 
+    pub async fn create_guild(&self, name: &str, captcha: &str) -> Result<Value> {
+        self.wait_for_global_rate_limit().await;
+        let mut req = self
+            .client
+            .post(format!("{}/guilds", API_BASE))
+            .headers(self.base_headers()?)
+            .json(&json!({ "name": name.trim() }));
+        if let Ok(c) = serde_json::from_str::<Value>(captcha) {
+            for (field, header) in [
+                ("key", "X-Captcha-Key"),
+                ("rqtoken", "X-Captcha-Rqtoken"),
+                ("session_id", "X-Captcha-Session-Id"),
+            ] {
+                if let Some(v) = c[field].as_str().filter(|v| !v.is_empty()) {
+                    req = req.header(header, v);
+                }
+            }
+        }
+        let resp = req.send().await.context("Network error creating server")?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            if text.contains("captcha_sitekey") {
+                return Err(anyhow!("CAPTCHA:{}", text));
+            }
+            return Err(anyhow!(
+                "Discord API {}: {}",
+                status.as_u16(),
+                text.chars().take(200).collect::<String>()
+            ));
+        }
+        serde_json::from_str(&text).context("Failed to parse the new server")
+    }
+
+    pub async fn delete_mention(&self, message_id: &str) -> Result<Value> {
+        let path = format!("/users/@me/mentions/{}", message_id);
+        self.request_json(Method::DELETE, &path, None).await
+    }
+
+    pub async fn leave_group(&self, channel_id: &str, silent: bool) -> Result<Value> {
+        let path = format!("/channels/{}?silent={}", channel_id, silent);
+        self.request_json(Method::DELETE, &path, None).await
+    }
+
     pub async fn create_channel(
         &self,
         guild_id: &str,

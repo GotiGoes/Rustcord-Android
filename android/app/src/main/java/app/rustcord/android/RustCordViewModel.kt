@@ -1,5 +1,7 @@
 package app.rustcord.android
 
+import app.rustcord.android.ui.CaptchaChallenge
+import app.rustcord.android.ui.CaptchaGate
 import android.app.Application
 import androidx.compose.runtime.mutableStateMapOf
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -163,6 +165,9 @@ data class RustCordUiState(
     val favoriteGifs: List<GifSearchResult> = emptyList(),
     val friendNicknames: Map<String, String> = emptyMap(),
     val serverFolders: List<ServerFolder> = emptyList(),
+    val guildOrder: List<String> = emptyList(),
+    val presenceStatuses: Map<String, String> = emptyMap(),
+    val presenceGames: Map<String, String> = emptyMap(),
     val expandedFolderIds: Set<String> = emptySet(),
     val inviteCache: Map<String, DiscordInviteInfo> = emptyMap(),
     val showServerInfoSheet: Boolean = false,
@@ -2502,6 +2507,61 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun createServer(name: String, captcha: String = "") {
+        if (name.trim().length < 2) return
+        viewModelScope.launch {
+            RustCordBridge.createGuild(name.trim(), captcha)
+                .onSuccess {
+                    _state.update { it.copy(showJoinServerDialog = false) }
+                    showToast("Server created.")
+                    reloadGuilds()
+                }
+                .onFailure { err ->
+                    val challenge = CaptchaChallenge.fromError(err.message.orEmpty())
+                    if (challenge != null) {
+                        _state.update { it.copy(showJoinServerDialog = false) }
+                        CaptchaGate.show(challenge) { answer -> createServer(name, answer) }
+                    } else {
+                        _state.update { it.copy(errorMessage = "Could not create server: ${err.message}") }
+                    }
+                }
+        }
+    }
+
+    fun removeMention(messageId: String) {
+        viewModelScope.launch {
+            RustCordBridge.deleteMention(messageId)
+                .onSuccess {
+                    _state.update { cur ->
+                        cur.copy(mentionsInbox = cur.mentionsInbox.filterNot { it.messageId == messageId })
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(errorMessage = "Could not remove mention: ${err.message}") }
+                }
+        }
+    }
+
+    fun leaveGroup(channelId: String, silent: Boolean) {
+        viewModelScope.launch {
+            RustCordBridge.leaveGroup(channelId, silent)
+                .onSuccess {
+                    val wasOpen = _state.value.selectedChannel?.id == channelId
+                    _state.update { cur ->
+                        cur.copy(
+                            dmChannels = cur.dmChannels.filterNot { it.id == channelId },
+                            selectedChannel = if (wasOpen) null else cur.selectedChannel
+                        )
+                    }
+                    if (wasOpen) _state.value.dmChannels.firstOrNull()?.let { selectChannel(it) }
+                    showToast("Left group.")
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(errorMessage = "Could not leave group: ${err.message}") }
+                }
+        }
+    }
+
     fun createChannelInvite(channelId: String, maxAge: Int = 86400, maxUses: Int = 0) {
         viewModelScope.launch {
             RustCordBridge.createInvite(channelId, maxAge, maxUses)
@@ -2648,8 +2708,14 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
             RustCordBridge.getFolders().onSuccess { arr ->
                 val local = _state.value.serverFolders.filterNot { it.id.startsWith("discord_") }
                 val taken = local.flatMap { it.guildIds }.toSet()
+                val order = (0 until arr.length()).flatMap { i ->
+                    val ids = arr.getJSONObject(i).getJSONArray("guild_ids")
+                    (0 until ids.length()).map { ids.getString(it) }
+                }
+                _state.update { it.copy(guildOrder = order) }
                 val synced = (0 until arr.length()).mapNotNull { i ->
                     val o = arr.getJSONObject(i)
+                    if (o.getString("id") == "0") return@mapNotNull null
                     val ids = o.getJSONArray("guild_ids")
                     val guildIds = (0 until ids.length()).map { ids.getString(it) }.filterNot { it in taken }
                     if (guildIds.isEmpty()) null else ServerFolder(
@@ -3461,6 +3527,18 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                 _state.update { it.copy(guildEmojis = it.guildEmojis + found) }
             }
             "PRESENCE_UPDATE" -> {
+                val userId = payload.optString("user_id")
+                val list = payload.optJSONArray("activities")
+                val game = (0 until (list?.length() ?: 0))
+                    .mapNotNull { list?.optJSONObject(it) }
+                    .firstOrNull { it.optInt("type") == 0 }
+                    ?.optString("name")
+                _state.update {
+                    it.copy(
+                        presenceStatuses = it.presenceStatuses + (userId to payload.optString("status", "offline")),
+                        presenceGames = if (game == null) it.presenceGames - userId else it.presenceGames + (userId to game)
+                    )
+                }
                 val entry = payload.optString("user_id") to payload.optString("platforms")
                 val arr = payload.optJSONArray("activities")
                 val activities = (0 until (arr?.length() ?: 0)).mapNotNull { i ->
@@ -3525,6 +3603,16 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
             "MESSAGE_CREATE" -> {
                 val msg = DiscordParsers.parseMessage(payload)
                 rememberUser(msg.author)
+                _state.update { cur ->
+                    if (cur.dmChannels.none { it.id == msg.channelId }) return@update cur
+                    val who = if (msg.author.id == cur.currentUser?.id) "You" else msg.author.displayName
+                    val body = msg.content.ifBlank {
+                        if (msg.attachments.isNotEmpty()) "${msg.attachments.size} file(s)" else "Sent a message"
+                    }
+                    cur.copy(dmChannels = cur.dmChannels.map {
+                        if (it.id == msg.channelId) it.copy(lastMessageId = msg.id, preview = "$who: $body") else it
+                    })
+                }
                 val curState = _state.value
                 val myId = curState.currentUser?.id
                 val isDm = !payload.has("guild_id") || payload.isNull("guild_id") ||

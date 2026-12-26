@@ -34,6 +34,7 @@ import coil.compose.AsyncImage
 fun InboxSheet(
     state: RustCordUiState,
     onDismiss: () -> Unit,
+    onRemoveMention: (String) -> Unit = {},
     onJumpToChannel: (String, String?) -> Unit,
     onMarkAllRead: () -> Unit,
     onRemoveBookmark: (String) -> Unit,
@@ -154,6 +155,9 @@ fun InboxSheet(
                                             color = palette.textMuted,
                                             fontSize = 11.sp
                                         )
+                                        androidx.compose.material3.TextButton(onClick = { onRemoveMention(m.messageId) }) {
+                                            Text("Remove", fontSize = 12.sp)
+                                        }
                                     }
                                 }
                             }

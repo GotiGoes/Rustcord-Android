@@ -80,6 +80,9 @@ object RustCordBridge {
     @JvmStatic private external fun nativeGetFolders(): String
     @JvmStatic private external fun nativeGetGames(ids: String): String
     @JvmStatic private external fun nativeGetGuild(guildId: String): String
+    @JvmStatic private external fun nativeCreateGuild(name: String, captcha: String): String
+    @JvmStatic private external fun nativeDeleteMention(messageId: String): String
+    @JvmStatic private external fun nativeLeaveGroup(channelId: String, silent: Boolean): String
     @JvmStatic private external fun nativeLeaveGuild(guildId: String): String
     @JvmStatic private external fun nativeCreateChannel(guildId: String, name: String, channelType: Int): String
     @JvmStatic private external fun nativeKickMember(guildId: String, userId: String): String
@@ -430,6 +433,18 @@ object RustCordBridge {
 
     suspend fun leaveGuild(guildId: String): Result<Unit> = withContext(Dispatchers.IO) {
         unwrapUnit(nativeLeaveGuild(guildId))
+    }
+
+    suspend fun createGuild(name: String, captcha: String = ""): Result<Unit> = withContext(Dispatchers.IO) {
+        unwrapUnit(nativeCreateGuild(name, captcha))
+    }
+
+    suspend fun deleteMention(messageId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        unwrapUnit(nativeDeleteMention(messageId))
+    }
+
+    suspend fun leaveGroup(channelId: String, silent: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
+        unwrapUnit(nativeLeaveGroup(channelId, silent))
     }
 
     suspend fun createChannel(guildId: String, name: String, channelType: Int = 0): Result<DiscordChannel> =
