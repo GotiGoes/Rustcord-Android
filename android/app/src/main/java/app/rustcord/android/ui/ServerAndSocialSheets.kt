@@ -187,6 +187,7 @@ fun JoinServerAndFolderDialog(
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(selected = tab == 0, onClick = { tab = 0 }, label = { Text("Join Invite", fontSize = 12.sp) })
+                    FilterChip(selected = false, onClick = { onDismiss(); ServerFlows.discover = true }, label = { Text("Discover", fontSize = 12.sp) })
                     FilterChip(selected = tab == 1, onClick = { tab = 1 }, label = { Text("Folders (${state.serverFolders.size})", fontSize = 12.sp) })
                 }
             }
@@ -720,6 +721,10 @@ fun ServerInfoAndSettingsSheet(
                         }
                     }
                 }
+            }
+
+            OutlinedButton(onClick = { ServerFlows.setupGuildId = guild.id }, modifier = Modifier.fillMaxWidth()) {
+                Text("Rules & server setup")
             }
 
             // Danger Zone: Leave Server

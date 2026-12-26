@@ -2185,6 +2185,7 @@ fun MainScreen(
     }
 
     if (showComposerEmojiPicker && state.selectedChannel != null) {
+        LaunchedEffect(state.selectedGuildId) { state.selectedGuildId?.let { viewModel.loadGuildEmojis(it) } }
         EmojiPickerSheet(
             title = "Insert Emoji",
             recentEmojis = state.recentEmojis,
@@ -2199,9 +2200,11 @@ fun MainScreen(
     }
 
     reactionEmojiPickerTarget?.let { targetMsg ->
+        LaunchedEffect(state.selectedGuildId) { state.selectedGuildId?.let { viewModel.loadGuildEmojis(it) } }
         EmojiPickerSheet(
             title = "Add Reaction",
             recentEmojis = state.recentEmojis,
+            customEmojis = state.selectedGuildId?.let { state.guildEmojis[it] }.orEmpty(),
             onSelectEmoji = { em ->
                 viewModel.recordEmojiUsed(em)
                 val alreadyMine = targetMsg.reactions.any { it.emojiName == em && it.me }
@@ -3635,6 +3638,8 @@ private fun MessageRow(
                         }
                     }
                 }
+
+                MessageComponents(message)
 
                 var reactorsOf by remember(message.id) { mutableStateOf<DiscordReaction?>(null) }
                 reactorsOf?.let { r ->

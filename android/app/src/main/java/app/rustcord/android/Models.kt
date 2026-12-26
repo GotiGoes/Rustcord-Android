@@ -200,7 +200,10 @@ data class DiscordMessage(
     val poll: DiscordPoll? = null,
     val forwardedSnapshot: ForwardedSnapshot? = null,
     val memberRoleIds: List<String> = emptyList(),
-    val memberNick: String? = null
+    val memberNick: String? = null,
+    val components: String = "",
+    val applicationId: String = "",
+    val flags: Long = 0
 )
 
 data class VoiceParticipant(
@@ -419,6 +422,9 @@ object DiscordParsers {
         val memberNick = memberObj?.optStr("nick")
 
         return DiscordMessage(
+            components = o.optJSONArray("components")?.toString().orEmpty(),
+            applicationId = o.optString("application_id"),
+            flags = o.optLong("flags"),
             id = o.optString("id"),
             channelId = o.optString("channel_id"),
             author = parseUser(authorObj),

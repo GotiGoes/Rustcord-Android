@@ -95,6 +95,9 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                     else -> {
+                        app.rustcord.android.ui.MentionClicks.handler = vm::inspectUserId
+                        app.rustcord.android.ui.BotModalHost()
+                        app.rustcord.android.ui.ServerFlowHost(onJoined = vm::reloadGuilds)
                         MainScreen(
                             state = uiState,
                             viewModel = vm,

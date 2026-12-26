@@ -197,6 +197,12 @@ pub struct Message {
     pub message_snapshots: Vec<Value>,
     #[serde(default)]
     pub member: Option<Value>,
+    #[serde(default)]
+    pub components: Vec<Value>,
+    #[serde(default)]
+    pub application_id: Option<String>,
+    #[serde(default)]
+    pub flags: u64,
 }
 
 /// Event pushed from the Rust Gateway loop to the Kotlin UI polling queue.

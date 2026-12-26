@@ -37,6 +37,10 @@ object RustCordBridge {
     @JvmStatic private external fun nativeToggleReaction(channelId: String, messageId: String, emoji: String, add: Boolean): String
     @JvmStatic private external fun nativeAckMessage(channelId: String, messageId: String): String
     @JvmStatic private external fun nativeGetReactionUsers(channelId: String, messageId: String, emoji: String): String
+    @JvmStatic private external fun nativeComponentInteraction(body: String): String
+    @JvmStatic private external fun nativeSetGuildMuted(guildId: String, muted: Boolean): String
+    @JvmStatic private external fun nativeRunCommand(channelId: String, commandId: String, args: String): String
+    @JvmStatic private external fun nativeJoinApi(method: String, path: String, body: String): String
     @JvmStatic private external fun nativeTriggerTyping(channelId: String): String
     @JvmStatic private external fun nativeUpdatePresence(status: String, customText: String)
     @JvmStatic private external fun nativeSearchMessages(guildId: String, query: String): String
@@ -223,6 +227,24 @@ object RustCordBridge {
                     val u = arr.getJSONObject(i)
                     if (u.isNull("global_name")) u.optString("username") else u.optString("global_name")
                 }
+            }
+        }
+
+    suspend fun componentInteraction(body: String): Result<Unit> =
+        withContext(Dispatchers.IO) { unwrapUnit(nativeComponentInteraction(body)) }
+
+    suspend fun setGuildMuted(guildId: String, muted: Boolean): Result<Unit> =
+        withContext(Dispatchers.IO) { unwrapUnit(nativeSetGuildMuted(guildId, muted)) }
+
+    suspend fun runCommand(channelId: String, commandId: String, args: String): Result<Unit> =
+        withContext(Dispatchers.IO) { unwrapUnit(nativeRunCommand(channelId, commandId, args)) }
+
+    suspend fun joinApi(method: String, path: String, body: JSONObject? = null): Result<JSONObject> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val res = JSONObject(nativeJoinApi(method, path, body?.toString().orEmpty()))
+                if (!res.optBoolean("ok")) error(res.optString("error", "Unknown RustCord error"))
+                res.optJSONObject("data") ?: JSONObject()
             }
         }
 

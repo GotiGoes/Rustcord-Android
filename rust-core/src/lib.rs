@@ -1574,3 +1574,81 @@ pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeGetReactio
     };
     to_jstring(&env, &res)
 }
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeComponentInteraction(
+    mut env: JNIEnv,
+    _class: JClass,
+    body: JString,
+) -> jstring {
+    let body = get_string(&mut env, body);
+    let res = match (current_http(), serde_json::from_str::<Value>(&body)) {
+        (Ok(h), Ok(v)) => runtime()
+            .block_on(h.component_interaction(v))
+            .map(|_| ok_json(Value::Null))
+            .unwrap_or_else(err_json),
+        (Err(e), _) => err_json(e),
+        (_, Err(e)) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeSetGuildMuted(
+    mut env: JNIEnv,
+    _class: JClass,
+    guild_id: JString,
+    muted: jboolean,
+) -> jstring {
+    let gid = get_string(&mut env, guild_id);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.set_guild_muted(&gid, muted != 0))
+            .map(|_| ok_json(Value::Null))
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeRunCommand(
+    mut env: JNIEnv,
+    _class: JClass,
+    channel_id: JString,
+    command_id: JString,
+    args: JString,
+) -> jstring {
+    let cid = get_string(&mut env, channel_id);
+    let id = get_string(&mut env, command_id);
+    let args = get_string(&mut env, args);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.run_command(&cid, &id, &args))
+            .map(|_| ok_json(Value::Null))
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_rustcord_android_RustCordBridge_nativeJoinApi(
+    mut env: JNIEnv,
+    _class: JClass,
+    method: JString,
+    path: JString,
+    body: JString,
+) -> jstring {
+    let method = get_string(&mut env, method);
+    let path = get_string(&mut env, path);
+    let body = get_string(&mut env, body);
+    let res = match current_http() {
+        Ok(h) => runtime()
+            .block_on(h.join_api(&method, &path, &body))
+            .map(ok_json)
+            .unwrap_or_else(err_json),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&env, &res)
+}

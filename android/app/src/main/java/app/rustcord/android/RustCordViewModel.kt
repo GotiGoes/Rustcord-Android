@@ -609,6 +609,12 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         _state.value = freshUiState(hasSavedToken = false)
     }
 
+    fun reloadGuilds() {
+        viewModelScope.launch {
+            RustCordBridge.getGuilds().onSuccess { g -> _state.update { it.copy(guilds = g) } }
+        }
+    }
+
     private fun loadInitialData() {
         viewModelScope.launch {
             val (guildsRes, dmsRes, relsRes) = coroutineScope {
@@ -676,6 +682,16 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
             RustCordBridge.getDmChannels().onSuccess { dms ->
                 _state.update { it.copy(dmChannels = dms) }
             }
+        }
+    }
+
+    /** Some navigation paths skip selectGuild, so the emoji pickers call this when they open. */
+    fun loadGuildEmojis(guildId: String) {
+        if (_state.value.guildEmojis[guildId]?.isNotEmpty() == true) return
+        viewModelScope.launch {
+            RustCordBridge.getGuildEmojis(guildId)
+                .onSuccess { e -> _state.update { it.copy(guildEmojis = it.guildEmojis + (guildId to e)) } }
+                .onFailure { err -> _state.update { it.copy(errorMessage = "Server emojis: ${err.message}") } }
         }
     }
 
@@ -1157,6 +1173,10 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
 
     fun closeMembersSheet() {
         _state.update { it.copy(showMembersSheet = false) }
+    }
+
+    fun inspectUserId(userId: String, name: String) {
+        inspectUser(userCache[userId] ?: DiscordUser(userId, name, null, null))
     }
 
     fun inspectUser(user: DiscordUser) {
@@ -1691,7 +1711,23 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    /** True if `text` names a bot command of this server, which is then run instead of sent. */
+    private fun runBotCommand(text: String, onSent: (String) -> Unit): Boolean {
+        val s = _state.value
+        val ch = s.selectedChannel ?: return false
+        if (!text.startsWith("/")) return false
+        val name = text.drop(1).substringBefore(' ')
+        val cmd = s.guildSlashCommands[s.selectedGuildId]?.firstOrNull { it.name == name } ?: return false
+        viewModelScope.launch {
+            RustCordBridge.runCommand(ch.id, cmd.id, text.drop(1).substringAfter(' ', ""))
+                .onSuccess { onSent(ch.id) }
+                .onFailure { err -> _state.update { it.copy(errorMessage = err.message) } }
+        }
+        return true
+    }
+
     fun sendMessage(text: String, onSent: (String) -> Unit = {}) {
+        if (_state.value.editingMessage == null && runBotCommand(text.trim(), onSent)) return
         val s = _state.value
         val ch = s.selectedChannel ?: return
         var processed = text.trim()
@@ -1845,7 +1881,9 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
 
     fun toggleReaction(message: DiscordMessage, emojiApiKey: String, currentlyMine: Boolean) {
         viewModelScope.launch {
-            RustCordBridge.toggleReaction(message.channelId, message.id, emojiApiKey, !currentlyMine)
+            val key = emojiApiKey.replace(Regex("^<a?:(\\w+:\\d+)>$"), "$1")
+            val mine = currentlyMine || message.reactions.any { it.apiKey == key && it.me }
+            RustCordBridge.toggleReaction(message.channelId, message.id, key, !mine)
                 .onFailure { err ->
                     _state.update { it.copy(errorMessage = err.message) }
                 }
@@ -2341,7 +2379,11 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
         val muted = if (guildId in next) { next.remove(guildId); false } else { next.add(guildId); true }
         storage.setMutedGuildIds(next)
         _state.update { it.copy(mutedGuildIds = next) }
-        showToast(if (muted) "Server muted." else "Server unmuted.")
+        viewModelScope.launch {
+            RustCordBridge.setGuildMuted(guildId, muted)
+                .onSuccess { showToast(if (muted) "Server muted." else "Server unmuted.") }
+                .onFailure { showToast("Muted on this phone only: ${it.message}") }
+        }
     }
 
     fun toggleFolderExpanded(folderId: String) {
@@ -3240,6 +3282,31 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
             }
+            "INTERACTION_MODAL_CREATE" -> {
+                if (!payload.has("channel_id")) payload.put("channel_id", _state.value.selectedChannel?.id)
+                app.rustcord.android.ui.BotModals.pending = payload
+            }
+            "USER_GUILD_SETTINGS_UPDATE" -> {
+                val gid = payload.optString("guild_id")
+                if (gid.isNotBlank() && gid != "null") {
+                    val cur = _state.value.mutedGuildIds
+                    val next = if (payload.optBoolean("muted")) cur + gid else cur - gid
+                    storage.setMutedGuildIds(next)
+                    _state.update { it.copy(mutedGuildIds = next) }
+                }
+            }
+            "READY_SYNC" -> {
+                fun ids(key: String): Set<String> =
+                    payload.optJSONArray(key)?.let { a -> (0 until a.length()).map { a.getString(it) }.toSet() }.orEmpty()
+                val muted = ids("muted_guilds")
+                storage.setMutedGuildIds(muted)
+                _state.update {
+                    it.copy(
+                        mutedGuildIds = muted,
+                        unreadChannelIds = ids("unread") - setOfNotNull(it.selectedChannel?.id)
+                    )
+                }
+            }
             "MESSAGE_UPDATE" -> {
                 val id = payload.optString("id")
                 val cid = payload.optString("channel_id")
@@ -3248,7 +3315,8 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                 val hasPinned = payload.has("pinned") && !payload.isNull("pinned")
                 val hasEmbeds = payload.has("embeds") && !payload.isNull("embeds")
                 val hasAttachments = payload.has("attachments") && !payload.isNull("attachments")
-                if (hasContent || hasEditedTs || hasPinned || hasEmbeds || hasAttachments) {
+                val newComponents = payload.optJSONArray("components")?.toString()
+                if (hasContent || hasEditedTs || hasPinned || hasEmbeds || hasAttachments || newComponents != null) {
                     if (hasContent && RencordRegistry.MESSAGE_LOGGER in _state.value.enabledPlugins) {
                         val existingMsg = messageCache[cid]?.firstOrNull { it.id == id }
                             ?: _state.value.messages.firstOrNull { it.id == id }
@@ -3273,7 +3341,8 @@ class RustCordViewModel(application: Application) : AndroidViewModel(application
                                 },
                                 pinned = if (hasPinned) payload.optBoolean("pinned") else m.pinned,
                                 embeds = if (hasEmbeds) DiscordParsers.parseEmbeds(payload.optJSONArray("embeds")) else m.embeds,
-                                attachments = if (hasAttachments) DiscordParsers.parseAttachments(payload.optJSONArray("attachments")) else m.attachments
+                                attachments = if (hasAttachments) DiscordParsers.parseAttachments(payload.optJSONArray("attachments")) else m.attachments,
+                                components = newComponents ?: m.components
                             )
                         }
                     }

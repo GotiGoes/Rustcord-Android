@@ -362,11 +362,16 @@ private fun AnnotatedString.Builder.appendInlineTokens(
             token.startsWith("<@") -> {
                 val uid = token.filter { it.isDigit() }
                 val name = userLookup[uid] ?: "user"
-                pushStyle(
-                    SpanStyle(
-                        background = accentColor.copy(alpha = 0.22f),
-                        color = Color(0xFFC9CDFB),
-                        fontWeight = FontWeight.Medium
+                val style = SpanStyle(
+                    background = accentColor.copy(alpha = 0.22f),
+                    color = Color(0xFFC9CDFB),
+                    fontWeight = FontWeight.Medium
+                )
+                pushLink(
+                    LinkAnnotation.Clickable(
+                        tag = "user_$uid",
+                        styles = TextLinkStyles(style = style),
+                        linkInteractionListener = { MentionClicks.handler?.invoke(uid, name) }
                     )
                 )
                 append(" @$name ")
@@ -468,4 +473,9 @@ fun formatDateDivider(iso: String): String {
     return runCatching {
         OffsetDateTime.parse(iso).atZoneSameInstant(ZoneId.systemDefault()).format(DATE_HEADER_FMT)
     }.getOrElse { "" }
+}
+
+/** Set by MainActivity so a tapped @mention can open that profile. */
+object MentionClicks {
+    var handler: ((userId: String, name: String) -> Unit)? = null
 }

@@ -534,6 +534,9 @@ async fn run_session(
                                 *backoff_secs = 1;
                                 if let Some(sid) = data.get("session_id").and_then(|s| s.as_str()) {
                                     resume.session_id = Some(sid.to_string());
+                                    if let Ok(mut s) = SESSION_ID.write() {
+                                        *s = sid.to_string();
+                                    }
                                 }
                                 if let Some(rurl) = data.get("resume_gateway_url").and_then(|s| s.as_str()) {
                                     resume.resume_url = Some(rurl.to_string());
@@ -544,6 +547,7 @@ async fn run_session(
                                     }
                                     push_event(event_queue, "READY_USER", user.clone());
                                 }
+                                push_event(event_queue, "READY_SYNC", ready_sync(&data));
                                 // Fresh gateway session: tear down any stale voice transport and
                                 // cleanly restore the desired voice channel if the user was in one.
                                 pending_voice.shutdown_transport();
@@ -622,6 +626,8 @@ async fn run_session(
                             | "MESSAGE_DELETE"
                             | "MESSAGE_DELETE_BULK"
                             | "TYPING_START"
+                            | "INTERACTION_MODAL_CREATE"
+                            | "USER_GUILD_SETTINGS_UPDATE"
                             | "MESSAGE_REACTION_ADD"
                             | "MESSAGE_REACTION_REMOVE"
                             | "CHANNEL_CREATE"
@@ -780,4 +786,48 @@ fn maybe_start_voice(
     );
     pending.active_key = Some(new_key);
     pending.voice_tx = Some(tx);
+}
+
+/// Gateway session, which Discord requires on interactions.
+pub static SESSION_ID: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
+
+/// Unread channels and muted servers, worked out from READY.
+fn ready_sync(data: &serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    // Either a bare array or `{ "entries": [...] }`, depending on capabilities.
+    fn list(v: &Value) -> &[Value] {
+        v.as_array().or_else(|| v["entries"].as_array()).map(Vec::as_slice).unwrap_or(&[])
+    }
+    fn snowflake(v: &Value) -> u64 {
+        v.as_str().and_then(|s| s.parse().ok()).unwrap_or(0)
+    }
+    let muted: Vec<&str> = list(&data["user_guild_settings"])
+        .iter()
+        .filter(|g| g["muted"].as_bool() == Some(true))
+        .filter_map(|g| g["guild_id"].as_str())
+        .collect();
+    let mut latest = std::collections::HashMap::new();
+    for guild in list(&data["guilds"]) {
+        let id = guild["id"].as_str().or_else(|| guild["properties"]["id"].as_str()).unwrap_or("");
+        for c in list(&guild["channels"]) {
+            if let Some(cid) = c["id"].as_str() {
+                latest.insert(cid, (snowflake(&c["last_message_id"]), muted.contains(&id)));
+            }
+        }
+    }
+    for c in list(&data["private_channels"]) {
+        if let Some(cid) = c["id"].as_str() {
+            latest.insert(cid, (snowflake(&c["last_message_id"]), false));
+        }
+    }
+    let unread: Vec<&str> = list(&data["read_state"])
+        .iter()
+        .filter_map(|r| {
+            let id = r["id"].as_str()?;
+            let (last, is_muted) = *latest.get(id)?;
+            let pinged = r["mention_count"].as_u64().unwrap_or(0) > 0;
+            (pinged || (!is_muted && last > snowflake(&r["last_message_id"]))).then_some(id)
+        })
+        .collect();
+    serde_json::json!({ "unread": unread, "muted_guilds": muted })
 }

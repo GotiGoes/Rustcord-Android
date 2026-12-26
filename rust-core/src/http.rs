@@ -543,6 +543,62 @@ impl DiscordHttp {
         self.request_json(Method::GET, &path, None).await
     }
 
+    /// Clicks a button or submits a select menu on a bot's message.
+    pub async fn component_interaction(&self, mut body: Value) -> Result<()> {
+        let channel = body["channel_id"].as_str().unwrap_or_default().to_string();
+        let info = self.request_json(Method::GET, &format!("/channels/{}", channel), None).await?;
+        if let Some(guild) = info.get("guild_id") {
+            body["guild_id"] = guild.clone();
+        }
+        let session = crate::gateway::SESSION_ID.read().map(|s| s.clone()).unwrap_or_default();
+        let ms = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
+        if body.get("type").is_none() {
+            body["type"] = json!(3);
+        }
+        body["session_id"] = json!(session);
+        body["nonce"] = json!((ms.saturating_sub(1_420_070_400_000) << 22).to_string());
+        self.request_json(Method::POST, "/interactions", Some(body)).await?;
+        Ok(())
+    }
+
+    pub async fn set_guild_muted(&self, guild_id: &str, muted: bool) -> Result<()> {
+        let path = format!("/users/@me/guilds/{}/settings", guild_id);
+        self.request_json(Method::PATCH, &path, Some(json!({ "muted": muted }))).await?;
+        Ok(())
+    }
+
+    /// Runs a bot's slash command from the text typed after its name, e.g. `sub option:value`.
+    pub async fn run_command(&self, channel_id: &str, command_id: &str, args: &str) -> Result<()> {
+        let info = self.request_json(Method::GET, &format!("/channels/{}", channel_id), None).await?;
+        let guild = info["guild_id"].as_str().ok_or_else(|| anyhow!("Bot commands only work in servers for now"))?;
+        let index = self.get_guild_commands(guild).await?;
+        let cmd = index["application_commands"]
+            .as_array()
+            .and_then(|a| a.iter().find(|c| c["id"].as_str() == Some(command_id)))
+            .ok_or_else(|| anyhow!("That command is no longer available"))?;
+        let mut data = json!({
+            "id": command_id, "name": cmd["name"], "version": cmd["version"], "type": 1,
+            "options": command_options(&cmd["options"], args.trim())?
+        });
+        if cmd.get("guild_id").is_some() {
+            data["guild_id"] = cmd["guild_id"].clone();
+        }
+        self.component_interaction(json!({
+            "type": 2, "channel_id": channel_id, "application_id": cmd["application_id"], "data": data
+        }))
+        .await
+    }
+
+    /// For the server-joining screens, which build their own requests in Kotlin.
+    pub async fn join_api(&self, method: &str, path: &str, body: &str) -> Result<Value> {
+        if !(path.starts_with("/guilds/") || path.starts_with("/discoverable-guilds")) {
+            return Err(anyhow!("Path not allowed"));
+        }
+        let method = Method::from_bytes(method.as_bytes())?;
+        let body = if body.is_empty() { None } else { Some(serde_json::from_str(body)?) };
+        self.request_json(method, path, body).await
+    }
+
     pub async fn open_dm(&self, recipient_id: &str) -> Result<Channel> {
         let v = self
             .request_json(
@@ -1292,4 +1348,66 @@ fn iso8601_utc_now() -> String {
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.000Z",
         year, month, day, hour, minute, second
     )
+}
+
+fn command_options(spec: &Value, args: &str) -> Result<Vec<Value>> {
+    let spec: &[Value] = spec.as_array().map(Vec::as_slice).unwrap_or(&[]);
+    // Types 1 and 2 are subcommands and subcommand groups.
+    if spec.iter().any(|o| matches!(o["type"].as_u64(), Some(1 | 2))) {
+        let (head, rest) = args.split_once(' ').unwrap_or((args, ""));
+        let sub = spec.iter().find(|o| o["name"].as_str() == Some(head)).ok_or_else(|| {
+            let names: Vec<&str> = spec.iter().filter_map(|o| o["name"].as_str()).collect();
+            anyhow!("Type a subcommand: {}", names.join(", "))
+        })?;
+        let inner = command_options(&sub["options"], rest.trim())?;
+        return Ok(vec![json!({ "type": sub["type"], "name": head, "options": inner })]);
+    }
+    // Find each `name:` that starts a word; a value runs until the next one.
+    let mut found: Vec<(usize, usize, &Value)> = Vec::new();
+    for o in spec {
+        let key = format!("{}:", o["name"].as_str().unwrap_or_default());
+        if let Some((at, _)) = args.match_indices(&key).find(|(i, _)| *i == 0 || args[..*i].ends_with(' ')) {
+            found.push((at, at + key.len(), o));
+        }
+    }
+    found.sort_by_key(|f| f.0);
+    let mut values: Vec<(&Value, &str)> = Vec::new();
+    for (i, (_, start, o)) in found.iter().enumerate() {
+        let end = found.get(i + 1).map_or(args.len(), |n| n.0);
+        values.push((*o, args[*start..end].trim()));
+    }
+    // Plain text with no names goes to the first option.
+    if values.is_empty() && !args.is_empty() {
+        if let Some(first) = spec.first() {
+            values.push((first, args));
+        }
+    }
+    for o in spec {
+        if o["required"].as_bool() == Some(true) && !values.iter().any(|(v, _)| v["name"] == o["name"]) {
+            return Err(anyhow!("Missing option {}:", o["name"].as_str().unwrap_or_default()));
+        }
+    }
+    values
+        .into_iter()
+        .map(|(o, text)| {
+            let kind = o["type"].as_u64().unwrap_or(3);
+            let choice = o["choices"]
+                .as_array()
+                .and_then(|c| c.iter().find(|c| c["name"].as_str() == Some(text)));
+            let bad = || anyhow!("Invalid value for {}", o["name"].as_str().unwrap_or_default());
+            let value = if let Some(c) = choice {
+                c["value"].clone()
+            } else {
+                match kind {
+                    4 => json!(text.parse::<i64>().map_err(|_| bad())?),
+                    5 => json!(text.parse::<bool>().map_err(|_| bad())?),
+                    10 => json!(text.parse::<f64>().map_err(|_| bad())?),
+                    6..=9 => json!(text.chars().filter(char::is_ascii_digit).collect::<String>()),
+                    11 => return Err(anyhow!("File options aren't supported yet")),
+                    _ => json!(text),
+                }
+            };
+            Ok(json!({ "type": kind, "name": o["name"], "value": value }))
+        })
+        .collect()
 }

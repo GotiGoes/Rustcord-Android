@@ -434,7 +434,17 @@ fun EmojiPickerSheet(
                                     onDismiss()
                                 }
                         ) {
-                            Text(em, fontSize = 24.sp)
+                            val custom = Regex("<(a?):\\w+:(\\d+)>").matchEntire(em)
+                            if (custom != null) {
+                                val ext = if (custom.groupValues[1] == "a") "gif" else "png"
+                                AsyncImage(
+                                    model = "https://cdn.discordapp.com/emojis/${custom.groupValues[2]}.$ext?size=64",
+                                    contentDescription = em,
+                                    modifier = Modifier.size(30.dp)
+                                )
+                            } else {
+                                Text(em, fontSize = 24.sp)
+                            }
                         }
                     }
                 }
